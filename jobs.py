@@ -80,6 +80,8 @@ class ResearchJobs:
                 oldest = next(k for k, v in self.items.items() if v["status"] in ("complete", "failed"))
                 self.items.pop(oldest)
             job = {"id": job_id, "kind": kind, "status": "queued", "pages": [], "count": 0, "checkpoints":0}
+            if kind == "research":
+                job["discovery"] = payload.get("discovery")
             self.items[(workspace, job_id)] = job
 
         def stage(rows, result, append=False):
@@ -135,7 +137,7 @@ class ResearchJobs:
                 store.call("history", {"kind": kind, "summary": summary, "pages": pages[-350:]})
                 with self.lock:
                     job.update(status="complete", count=count, pending_count=pending_count, pages=pages, summary=summary,
-                               stats=result.get("stats"))
+                               stats=result.get("stats"), search_warning=result.get("search_warning", ""))
             except Exception as exc:
                 # Do not put credential-bearing request objects or private contacts in logs.
                 error = str(exc) if isinstance(exc, ValueError) or hasattr(exc, "status") else "The local research job could not finish."

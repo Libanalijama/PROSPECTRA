@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from research_agent import discovery_queries, plan_for, qualify_company, research
+from research_agent import codex_search_companies, discovery_queries, plan_for, qualify_company, research
 from web_discovery import DiscoveryError
 from workspace import Workspace
 
@@ -192,6 +192,63 @@ class ResearchAgentTest(unittest.TestCase):
         self.assertEqual(result["stats"]["checked"],1)
         self.assertEqual(result["stats"]["queries"],1)
         self.assertIn("Web search rate limited",result["summary"])
+        self.assertEqual(result["search_warning"],"Web search rate limited.")
+
+    @patch("research_agent.generate_terms", return_value={})
+    @patch("research_agent.search_companies", side_effect=DiscoveryError("Firecrawl keyless search reached its limit."))
+    def test_no_web_results_identifies_guide_and_keeps_partial_findings(self, search, _):
+        scan = Mock(return_value={"company":ITEM["company"],"people":[],"company_contacts":[],
+                                  "observations":[],"pages":[{"status":"Read"}]})
+        result = research(dict(BRIEF,discovery="web",url=""),lambda _:None,Mock(),
+                          lambda _:{"items":[ITEM]},scan,False)
+        self.assertEqual(result["stats"]["queries"],0)
+        self.assertEqual(len(result["items"]),1)
+        self.assertIn("UK guide only · Firecrawl web search completed 0 queries",result["summary"])
+        self.assertEqual(result["search_warning"],"Firecrawl keyless search reached its limit.")
+
+    @patch("research_agent.subprocess.run")
+    @patch("research_agent.codex_executable", return_value=Path("/test/codex"))
+    def test_codex_web_search_only_uses_web_grounded_company_candidates(self, binary, run):
+        def response(args, **kwargs):
+            self.assertIn('web_search="live"',args)
+            self.assertIn("--ephemeral",args)
+            self.assertIn("shell_tool",args)
+            self.assertNotIn("OPENAI_API_KEY",kwargs["env"])
+            request=json.loads(kwargs["input"].splitlines()[-1])
+            self.assertEqual(set(request),{"queries","seen_hosts"})
+            hit=lambda url,title:{"type":"text_result","url":url,"title":title}
+            event = {"type":"item.completed","item":{"type":"web_search",
+                "action":{"type":"search","queries":["studio Bristol","studio UK"]},
+                "results":[hit(STUDIO+"services/","Example Studio"),
+                           hit("https://clutch.co/agencies","Top studios"),
+                           hit(OTHER,"Example Org")]}}
+            kwargs["stdout"].write(json.dumps(event)+"\n")
+            output=Path(args[args.index("--output-last-message")+1])
+            output.write_text(json.dumps({"urls":[STUDIO,STUDIO+"services/",OTHER,
+                                  "https://clutch.co/agencies","https://invented.example/"]}),encoding="utf-8")
+        run.side_effect=response
+        items, count=codex_search_companies(["studio Bristol","studio UK"],20,{"example.org"})
+        self.assertEqual(count,2)
+        self.assertEqual([item["website"] for item in items],[STUDIO])
+        self.assertEqual(items[0]["source_url"],STUDIO+"services/")
+        self.assertEqual(items[0]["source"],"Codex web search")
+        self.assertFalse(items[0]["sector"] or items[0]["location"])
+
+    @patch("research_agent.generate_terms", return_value={})
+    @patch("research_agent.search_companies")
+    @patch("research_agent.codex_search_companies")
+    def test_codex_discovery_requests_only_the_remaining_site_budget(self, codex, firecrawl, _):
+        def candidates(start,end):
+            return [dict(ITEM,website=f"https://studio-{i}.example/",source="Codex web search") for i in range(start,end)]
+        codex.side_effect=[(candidates(0,8),3),(candidates(8,20),4)]
+        scan=Mock(return_value={"company":ITEM["company"],"people":[],"company_contacts":[],
+                                "observations":[],"pages":[{"status":"Read"}]})
+        result=research(dict(BRIEF,discovery="codex",url="",max_sites=20),lambda _:None,Mock(),
+                        lambda _:{"items":[]},scan,False)
+        firecrawl.assert_not_called()
+        self.assertEqual([call.args[1] for call in codex.call_args_list],[20,12])
+        self.assertEqual(result["stats"]["checked"],20)
+        self.assertEqual(result["stats"]["queries"],7)
 
 
 if __name__ == "__main__":

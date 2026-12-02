@@ -97,8 +97,13 @@ def search_companies(query, limit, api_key=""):
     except (ReaderError, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
         raise DiscoveryError("Firecrawl web search returned an unreadable response.") from None
 
+    return company_hits(hits[:size], "Firecrawl web search")
+
+
+def company_hits(hits, source):
+    """Turn search results into website candidates with no assumed fit or contacts."""
     items = []
-    for hit in hits[:size]:
+    for hit in hits:
         if not isinstance(hit, dict) or not isinstance(hit.get("url"), str):
             continue
         url = safe_url(hit["url"])
@@ -114,7 +119,7 @@ def search_companies(query, limit, api_key=""):
             continue
         items.append({
             "company": company_title(title, host), "website": f"{parsed.scheme}://{host}/",
-            "location": "", "sector": "", "registry_number": "", "source": "Firecrawl web search",
+            "location": "", "sector": "", "registry_number": "", "source": source,
             "source_url": url, "search_hint": title,
         })
     return items
