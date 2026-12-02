@@ -29,7 +29,9 @@ class ResearchAgentTest(unittest.TestCase):
             "observations": [{"text": "Our studio is expanding its production capacity.", "url": STUDIO + "about"}]})
         discover = Mock(return_value={"items": [ITEM, ITEM]})
         guide = Mock(return_value={"items": [dict(ITEM, website=OTHER)]})
-        rows = research(BRIEF, lambda page: None, discover, guide, scan, True)["items"]
+        result = research(BRIEF, lambda page: None, discover, guide, scan, True)
+        self.assertEqual(result["project_title"], "Bristol Animation")
+        rows = result["items"]
         self.assertEqual(scan.call_count, 1)
         self.assertEqual(scan.call_args.args[0]["reader"], "firecrawl")
         self.assertNotIn("product", scan.call_args.args[0])
@@ -64,6 +66,7 @@ class ResearchAgentTest(unittest.TestCase):
                     "observations":[{"url":request["site"], "text":text}]}
         events = []
         result = research(brief, events.append, lambda _: {"items":[]}, lambda _:{"items":[buyer, adjacent]}, scan, False)
+        self.assertEqual(result["project_title"], "UK Marketing Agencies · CRM & Funnels")
         self.assertEqual([r["company"] for r in result["items"]], [buyer["company"]])
         self.assertIn("founder", events[0]["plan"]["role"])
         self.assertIn("crm automation", events[0]["plan"]["workflow"])

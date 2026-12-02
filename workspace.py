@@ -1,4 +1,5 @@
 """Local SQLite workspace. All operations, including review and restore, are atomic."""
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
@@ -13,6 +14,7 @@ from contact_data import (
     COMPANY_CHANNELS, META, as_dict, as_list, clean, csv_rows, digest, domain, export_csv, export_project_csv,
     key, normalize, normalize_fit, norm_value, restricted, safe_url,
 )
+from jobs import research_project_title
 
 SCHEMA = """
 CREATE TABLE companies (
@@ -184,10 +186,39 @@ class Workspace:
                 version=3
             if version==3:
                 db.execute("ALTER TABLE review_runs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
-                db.execute("PRAGMA user_version=4")
-            elif version!=4:
+                version=4
+            if version==4:
+                self.summarize_legacy_titles(db)
+                db.execute("PRAGMA user_version=5")
+            elif version!=5:
                 raise ValueError("This workspace requires a newer PROSPECTRA release.")
             db.commit()
+
+    @staticmethod
+    def summarize_legacy_titles(db):
+        runs=db.execute("SELECT id,title FROM review_runs WHERE kind='research' AND instr(title,'…')>0").fetchall()
+        for run in runs:
+            brief, _, location = run["title"].partition(" · ")
+            # Older releases clipped brief sentences at 65 characters. A short label may use ellipses intentionally.
+            if not (45 <= len(brief) <= 66 and brief.endswith("…") and
+                    re.search(r"^(?:I|We|An?)\b|\b(?:where|which|that|with|helps|allows)\b", brief, re.I)):
+                continue
+            counts = Counter()
+            for entry in db.execute("""SELECT q.data FROM review_run_items i JOIN review_queue q ON q.id=i.review_id
+                    WHERE i.run_id=? AND q.decision<>'rejected' ORDER BY i.position""", (run["id"],)):
+                row = json.loads(entry["data"])
+                if row.get("name"):
+                    continue
+                fit = row.get("research_fit") or {}
+                sector = next((match["term"] for match in fit.get("matches", [])
+                               if match["criterion"] == "Industry"), row.get("sector", ""))
+                if sector:
+                    counts[sector.casefold()] += 1
+            industry = [sector for sector, _ in counts.most_common(1)]
+            crm = bool(re.search(r"\bgo[-\s]?high(?:er)?[-\s]?level\b", brief, re.I))
+            title = research_project_title({"industry": industry, "location": [location],
+                                            "title_focus": "CRM & Funnels" if crm else ""})
+            db.execute("UPDATE review_runs SET title=? WHERE id=?", (title,run["id"]))
 
     def connect(self):
         db=sqlite3.connect(self.path,timeout=15)
@@ -612,6 +643,7 @@ class Workspace:
             db.executemany(f"INSERT INTO {t} VALUES ({','.join('?' for _ in cols)})",([r[col] for col in cols] for r in rows))
         self.validate_restore(db)
         self.apply_marks(db,self.marks(db)|existing)
+        self.summarize_legacy_titles(db)
         self.event(db,"Restore","Restored local workspace backup.")
         return {"restored":True}
 

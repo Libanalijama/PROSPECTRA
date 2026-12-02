@@ -51,7 +51,7 @@ def dispatch(method, target, raw, actions, service_error, runtime=None, mode="lo
         if path == "/api/status":
             from firecrawl_reader import executable
             from research_agent import codex_executable
-            return json_response(200, {"live": True, "version": "1.2.0",
+            return json_response(200, {"live": True, "version": "1.2.1",
                 "workspace": mode, "firecrawl_available": executable() is not None,
                 "codex_cli_available": codex_executable() is not None,
                 "registry_key_configured": bool(os.environ.get("PROSPECTRA_COMPANIES_HOUSE_KEY"))})

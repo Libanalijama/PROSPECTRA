@@ -1,8 +1,9 @@
 """Bounded on-device research jobs. Only accepted evidence becomes a lead."""
 from copy import deepcopy
 from datetime import date
-from urllib.parse import urlsplit
+import re
 from threading import Lock, Thread
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 
@@ -25,17 +26,32 @@ def scan_rows(payload, result):
     return rows
 
 
-def project_title(kind, payload):
-    fields = {"research": ("product", "location"), "scan": ("company",), "catalog": ("query", "sector"),
+def title_phrase(value, limit):
+    acronyms = {"ai": "AI", "b2b": "B2B", "b2c": "B2C", "crm": "CRM", "it": "IT", "saas": "SaaS",
+                "seo": "SEO", "uk": "UK", "us": "US", "usa": "US"}
+    words = re.findall(r"[\w]+(?:[-’'][\w]+)*", value.casefold())
+    return " ".join(acronyms.get(word, word.capitalize()) for word in words[:limit] if len(word) <= 22)
+
+
+def research_project_title(plan):
+    subject = next((plan[key][0] for key in ("industry", "role", "signal", "workflow") if plan.get(key)), "Lead research")
+    subject = re.sub(r"\bagency$", "agencies", subject, flags=re.I)
+    audience = title_phrase(subject, 5) or "Lead Research"
+    place = next(iter(plan.get("location", [])), "")
+    place = {"united kingdom": "UK", "united states": "US", "united states of america": "US"}.get(place.casefold(), place)
+    headline = " ".join(filter(None, (title_phrase(place, 3), audience)))
+    return " · ".join(filter(None, (headline, plan.get("title_focus"))))
+
+
+def project_title(kind, payload, suggested_title=""):
+    fields = {"scan": ("company",), "catalog": ("query", "sector"),
               "directory": ("query", "location"), "registry": ("query", "location")}
     explicit = payload.get("title")
     if isinstance(explicit, str) and explicit.strip():
         return explicit
+    if kind == "research":
+        return suggested_title or "Lead Research"
     parts = [" ".join(str(payload.get(key) or "").split()) for key in fields.get(kind, ())]
-    if kind == "research" and parts[0]:
-        parts[0] = parts[0].split(". ", 1)[0]
-        if len(parts[0]) > 65:
-            parts[0] = parts[0][:65].rsplit(" ", 1)[0] + "…"
     url = str(payload.get("site") or payload.get("url") or "")
     if not any(parts) and url:
         parts.append(urlsplit(url if "://" in url else "https://" + url).hostname or "")
@@ -90,7 +106,7 @@ class ResearchJobs:
                     rows = result["items"]
                 pages = self.get(workspace, job_id)["pages"] if result.get("use_progress_pages") else result.get("pages", [])
                 staged = store.call("stage", {"rows": rows, "run": {"id": job_id, "kind": kind,
-                                                                "title": project_title(kind, payload),
+                                                                "title": project_title(kind, payload, result.get("project_title")),
                                                                 "summary": result.get("summary", "")}})
                 count = staged["count"]
                 pending_count = staged["pending_count"]

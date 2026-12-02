@@ -33,7 +33,7 @@ PROSPECTRA checks the URL and its robots and published access rules before runni
 
 ## Open a search project
 
-Every completed search or website scan opens as its own project. Use **Projects** to return to previous searches. A project has its own table and can be renamed. **Earlier findings** holds records created before run history was available.
+Every completed search or website scan opens as its own project. Lead research uses the buyer profile and location to create a short title, such as **UK Marketing Agencies · CRM & Funnels**. You can enter a custom project name before searching or rename it afterward. Use **Projects** to return to previous searches. **Earlier findings** holds records created before run history was available.
 
 The table shows company, person and role, email, phone and source links. Lead research defaults to published emails and phones when it finds any. Use **Other findings** to see companies with only an enquiry form, profile or company evidence. Open **Review → Research contacts** for a focused website scan. Accept a finding to add it to your lead workspace. Accepted results remain in their original project.
 

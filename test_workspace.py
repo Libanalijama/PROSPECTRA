@@ -92,6 +92,20 @@ class WorkspaceTests(unittest.TestCase):
         self.call("suppress",value=inbox["value"])
         self.assertNotIn(inbox["value"],self.call("project-export",id=first)["csv"])
 
+    def test_project_title_upgrade_uses_target_and_preserves_custom_names(self):
+        legacy, custom = "a" * 32, "b" * 32
+        self.call("stage",rows=[candidate(sector="marketing agency")],
+                  run={"id":legacy,"kind":"research",
+                       "title":"A Go High-Level alternative for agencies where it helps with… · United Kingdom"})
+        self.call("stage",rows=[],run={"id":custom,"kind":"research","title":"Next quarter… · London"})
+        with self.workspace.connect() as db:
+            db.execute("PRAGMA user_version=4")
+        self.workspace=Workspace(self.path)
+        titles={run["id"]:run["title"] for run in self.call("state")["runs"]}
+        self.assertEqual(titles[legacy],"UK Marketing Agencies · CRM & Funnels")
+        self.assertEqual(titles[custom],"Next quarter… · London")
+        self.assertEqual(self.call("project",id=legacy)["rows"][0]["company"],"Far Lantern")
+
     def test_evidence_and_shortlist_survive_restart_and_export(self):
         cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
         pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",

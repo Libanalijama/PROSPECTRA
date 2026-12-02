@@ -53,3 +53,7 @@ The packaged workflow opened an older Fetch & Funnel finding without a contact a
 An authenticated Codex CLI 0.172.0 planning probe used GPT-6.2 Sol. The packaged UI also used the signed-in CLI to create a buyer profile from a synthetic CRM and marketing automation brief. The automated fallback test confirms that failures use the local planner and report the change in the job panel.
 
 In that run, Firecrawl completed three public queries and PROSPECTRA checked 10 of 22 candidate sites. Five companies met the criteria. AAZZ Agency provided a published department inbox and Digital FRK provided a published company phone. The other three remained available as company findings. The run produced no named contacts. [AAZZ Agency](https://aazzagency.co.uk/services/digital-marketing-services/marketing-automation) · [Digital FRK](https://digitalfrk.com/)
+
+## Project titles in 1.2.1
+
+Thirty automated tests passed. The packaged service derived titles from buyer, location and product criteria. An isolated upgrade of an existing SQLite workspace replaced the clipped title, preserved the project membership and exported the same result count. Custom project names still take priority, and the version 4 backup format is supported.

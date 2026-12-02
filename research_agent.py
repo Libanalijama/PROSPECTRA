@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from analyse_pilot import EMAIL, PHONE
 from contact_data import clean, safe_url
-from jobs import scan_rows
+from jobs import research_project_title, scan_rows
 from source_guide import ANIMATION_DIRECTORY
 from web_discovery import DiscoveryError, editorial_page, public_words, search_companies
 
@@ -140,11 +140,19 @@ def plan_for(payload):
     role = terms("", suggestions.get("roles")) if role_text in ANY_ROLE else terms(brief["role"], suggestions.get("roles"))
     if role_text in ANY_ROLE and not role:
         role = list(LEADERSHIP_ROLES)
-    is_marketing_platform = bool(match(brief["product"], ("gohighlevel", "go high level", "go higher level"))) or (
+    gohighlevel = bool(match(brief["product"], ("gohighlevel", "go high level", "go higher level")))
+    is_marketing_platform = gohighlevel or (
         bool(match(brief["product"], ("marketing", "crm"))) and bool(match(brief["product"], ("funnel", "newsletter", "email campaign")))
     )
+    focus = []
     workflows = terms("", suggestions.get("workflows"))
     if is_marketing_platform:
+        if gohighlevel or match(brief["product"], ("crm",)):
+            focus.append("CRM")
+        if gohighlevel or match(brief["product"], ("funnel",)):
+            focus.append("Funnels")
+        if not focus:
+            focus.append("Email Marketing")
         workflows = list(dict.fromkeys([*MARKETING_WORKFLOWS, *(workflows if planned else [])]))
         if not requested_industry:
             industry = list(dict.fromkeys([*INDUSTRY_ALIASES["marketing"], *(industry if planned else [])]))
@@ -158,7 +166,7 @@ def plan_for(payload):
     return {
         "industry": industry, "location": location, "require_industry": bool(industry),
         "role": role, "workflow": workflows, "require_workflow": is_marketing_platform, "signal": signal,
-        "mode": mode, "planner_notice": planner_notice,
+        "mode": mode, "planner_notice": planner_notice, "title_focus": " & ".join(focus),
         "search_industries": terms("", planned.get("industries")) if not requested_industry else [],
         "search_workflows": terms("", planned.get("workflows")),
     }
@@ -386,4 +394,5 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
     summary = (f'{search_summary}. Checked {stats["checked"]} of {discovered} company sites. '
                f'{stats["companies"]} companies and {stats["people"]} people met the criteria. '
                f'{with_contact} results have a published email or phone.')
-    return {"items": rows, "use_progress_pages": True, "summary": summary, "stats": stats}
+    return {"items": rows, "use_progress_pages": True, "summary": summary, "stats": stats,
+            "project_title": research_project_title(plan)}
