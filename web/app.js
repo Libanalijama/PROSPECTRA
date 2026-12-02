@@ -1,0 +1,490 @@
+"use strict";
+
+const $ = selector => document.querySelector(selector);
+const VIEWS = {discover:"Discover",review:"Review queue",finder:"Lead finder",saved:"Shortlist",settings:"Settings"};
+const MODES = {research:"Lead research",catalog:"UK source guide",scan:"Company website",directory:"Directory",registry:"UK register"};
+const ANIMATION_DIRECTORY = "https://animstudios.org/";
+const DEMO_DIRECTORY = "https://directory.prospectra.example/members";
+const PAGE_SIZE = 30;
+const CHANNELS = ["Company inbox","Department inbox","Company phone","Named work email","Direct business phone","Unconfirmed business email","Unconfirmed phone","Business form","Professional profile"];
+const ICONS = {
+  discover:'<circle cx="12" cy="12" r="9"/><path d="m16.4 7.6-2.8 6-6 2.8 2.8-6z"/>',
+  review:'<path d="m3 13 3-7h12l3 7v5H3z"/><path d="M3 13h5l1.5 2h5L16 13h5"/>',
+  finder:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h2m3 0h3m-8 5h2m3 0h3"/>',
+  saved:'<path d="M6 4h12v16l-6-4-6 4z"/>',
+  settings:'<path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2" fill="currentColor"/><circle cx="15" cy="16" r="2" fill="currentColor"/>',
+  upload:'<path d="M12 15V4m-4 4 4-4 4 4M4 15v5h16v-5"/>',
+  download:'<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+  search:'<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  company:'<path d="M3 21h18M5 21V4h11v17m0-13h3v13M8 8h1m3 0h1m-5 4h1m3 0h1m-5 4h1m3 0h1"/>',
+  person:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  directory:'<path d="M3 5h7l2 2h9v12H3z"/>',
+  book:'<path d="M12 5c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zm0 0v14"/>',
+  arrow:'<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  external:'<path d="M13 4h7v7m-8 1 8-8M9 6H5v13h13v-4"/>',
+  play:'<path d="M8 4v16l12-8z"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6l4 2"/>',
+  edit:'<path d="m4 16 11-11 4 4L8 20H4zm9-9 4 4"/>',
+  database:'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v13c0 4 16 4 16 0V5M4 11c0 4 16 4 16 0"/>',
+  check:'<path d="m4 12 5 5L20 6"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>',
+  refresh:'<path d="M20 10a8 8 0 1 0-1 7m2-14v7h-7"/>',
+  shield:'<path d="m12 3 8 3v6c0 5-5 8-8 9-3-1-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/>',
+  filter:'<path d="M3 5h18l-7 8v6l-4 2v-8z"/>'
+};
+const modeIcons={research:"search",catalog:"book",scan:"globe",directory:"directory",registry:"company"};
+function icon(name){return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||""}</svg>`;}
+function escape(value){return String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);}
+function safeLink(value,label,cls="source-link"){
+  if(!value)return "";
+  try{
+    const url=new URL(value);
+    if(!["https:","http:"].includes(url.protocol)||url.username||url.password||!url.hostname.includes("."))return "";
+    const demoHost=["northline-studios.example","directory.prospectra.example"].includes(url.hostname);
+    const dest=demoHost?"/demo-source?url="+encodeURIComponent(url.href):url.href;
+    return `<a class="${cls}" href="${escape(dest)}" target="_blank" rel="noopener noreferrer" title="${escape(url.href)}">${escape(label||url.hostname)} ${icon("external")}</a>`;
+  }catch{return "";}
+}
+function button(label,action,variant="",opts={}){
+  return `<button type="button" class="btn ${variant}" data-action="${action}"${opts.id!=null?` data-id="${escape(opts.id)}"`:""}${opts.disabled?" disabled":""}>${opts.icon?icon(opts.icon):""}${escape(label)}</button>`;
+}
+function field(label,name,value="",placeholder="",options={}){
+  return `<label class="field ${options.wide?"wide":""}">${escape(label)}<input type="${options.type||"text"}" name="${escape(name)}" value="${escape(value)}" placeholder="${escape(placeholder)}" ${options.required?"required":""} ${options.secret?'autocomplete="off" spellcheck="false"':""} maxlength="${options.max||512}"></label>`;
+}
+function option(value,label,chosen){return `<option value="${escape(value)}"${value===chosen?" selected":""}>${escape(label)}</option>`;}
+function chip(label,cls=""){return `<span class="chip ${cls}">${escape(label)}</span>`;}
+function tile(name){return `<span class="tile-icon">${icon(name)}</span>`;}
+function heading(title,description,actions=""){return `<div class="page-head"><div><h1>${escape(title)}</h1><p>${escape(description)}</p></div>${actions?`<div class="actions">${actions}</div>`:""}</div>`;}
+function empty(name,title,description,action=""){return `<div class="empty">${tile(name)}<h3>${escape(title)}</h3><p>${escape(description)}</p>${action?`<div class="actions">${action}</div>`:""}</div>`;}
+function dateLabel(value){
+  if(!value)return "";
+  const date=new Date(value.length===10?value+"T12:00:00":value);
+  return isNaN(date.getTime())?value:date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+}
+let view=Object.hasOwn(VIEWS,location.hash.slice(1))?location.hash.slice(1):"discover";
+let demo=sessionStorage.getItem("prospectra.mode")==="demo";
+let state={leads:[],review:[],history:[]};
+let ready=false,mode="research",liveJob=null,jobBusy=false,epoch=0,toastTimer,registryConfigured=false,firecrawlAvailable=false;
+let importCSV="",restoreBackup=null,activeDrawer=null;
+let filters={},selected=new Set(),page=0;
+let searchScope="working";
+const searchParams={research:{},catalog:{},scan:{},directory:{},registry:{}};
+function jobKey(){return "prospectra.job."+(demo?"demo":"private");}
+function busy(){return jobBusy||["queued","running"].includes(liveJob?.status);}
+async function api(path,payload){
+  const options={headers:{"X-Prospectra-Workspace":demo?"demo":"private"}};
+  if(payload!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(payload);}
+  let response;
+  try{response=await fetch("/api/"+path,options);}catch{throw Error("The local service is unavailable. Reopen PROSPECTRA, then retry.");}
+  let data;try{data=await response.json();}catch{throw Error("The local service returned an unreadable response.");}
+  if(!response.ok)throw Error(data.error||"The request could not be completed.");
+  return data;
+}
+const action=(name,payload)=>api("workspace/"+name,payload);
+async function refresh(){const token=epoch;const update=await api("workspace");if(token!==epoch)return;state=update;ready=true;render();}
+function notice(message,error=false){
+  if(error&&$("#modal").open){let el=$("#modal .modal-error");if(el){el.textContent=message;el.scrollIntoView({block:"nearest"});return;}}
+  const el=$("#toast");el.textContent=message;el.classList.add("visible");clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove("visible"),error?9000:4200);
+}
+function navigate(dest){
+  if(!Object.hasOwn(VIEWS,dest))return;
+  view=dest;page=0;selected.clear();
+  if(location.hash.slice(1)!==dest)history.replaceState(null,"","#"+dest);
+  render();
+}
+function syncShell(){
+  $("#primary-nav").innerHTML=["discover","review","finder","saved"].map(key=>`<button class="nav" data-view="${key}">${icon(key)}<span>${VIEWS[key]}</span>${key==="review"||key==="saved"?`<span class="count">${key==="review"?state.review.length:state.leads.filter(r=>r.saved).length}</span>`:""}</button>`).join("");
+  document.querySelectorAll(".nav[data-view]").forEach(el=>{const active=view===el.dataset.view;el.classList.toggle("active",active);if(active)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");});
+  $("#crumb").textContent=VIEWS[view];
+  $("#workspace-name").textContent=demo?"Demo workspace":"Private workspace";
+  $("#mode-banner").innerHTML=demo?`<span>Synthetic demo workspace</span><button class="text-btn" data-action="leave-demo">Return to my workspace</button>`:"";
+}
+function modal(title,sub,body,foot="",drawer=false){
+  const el=$("#modal");el.className=drawer?"drawer":"";
+  el.innerHTML=`<div class="dialog-head"><div><h2 id="dialog-title">${escape(title)}</h2>${sub?`<p>${escape(sub)}</p>`:""}</div><button class="icon-btn" data-action="close" aria-label="Close dialog">${icon("close")}</button></div><div class="modal-error note error" role="alert"></div><div class="dialog-body">${body}</div>${foot?`<div class="dialog-foot">${foot}</div>`:""}`;
+  if(!el.open)el.showModal();el.scrollTop=0;
+}
+function download(name,contents,type){
+  const native=window.webkit?.messageHandlers?.saveFile;
+  if(native){native.postMessage({name,text:contents});return;}
+  const url=URL.createObjectURL(new Blob([contents],{type}));
+  const a=document.createElement("a");a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
+}
+function readHistory(){
+  const entries=state.history.slice(0,5);
+  if(!entries.length)return `<div class="small-empty">${tile("clock")}<div><strong>No activity yet</strong><p class="small">Completed research and review actions will appear here.</p></div></div>`;
+  return entries.map(h=>`<div class="history-line">${tile("clock")}<div class="grow"><strong>${escape(h.action||h.kind||"Workspace update")}</strong>${h.detail||h.summary?`<div class="meta">${escape(h.detail||h.summary)}</div>`:""}</div><time>${escape(dateLabel(h.date||h.created_at||h.timestamp||h.time||""))}</time></div>`).join("");
+}
+function readerControl(value){
+  if(demo||!firecrawlAvailable)return "";
+  return `<label class="field">Website reader<select name="reader">${option("firecrawl","Built-in + Firecrawl Local",value||"firecrawl")}${option("builtin","Built-in reader",value||"firecrawl")}</select></label>`;
+}
+function discoverForm(){
+  const values=searchParams[mode];let fields="",help="",submit="",extras="";
+  if(mode==="research"){
+    fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
+      field("Target industry","industry",values.industry,"e.g. Animation")+field("Location","location",values.location,"e.g. United Kingdom")+
+      field("Decision-maker role","role",values.role,"e.g. Production Manager")+field("Buying signal","signals",values.signals,"e.g. Expanding production slate")+
+      field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true});
+    help="Research up to four companies from the UK guide or a selected directory. See which criteria each source supports.";submit="Research leads";
+  }else if(mode==="catalog"){
+    fields=field("Industry or sector","sector",values.sector,"e.g. Film & TV")+field("Location","location",values.location,"e.g. Bristol")+field("Target role","role",values.role,"e.g. Producer")+field("Company keyword","query",values.query,"Company name");
+    help="Search a small, curated guide to UK businesses by sector, location or team function.";submit="Find companies";
+  }else if(mode==="scan"){
+    fields=field("Official company website","site",values.site,"example.co.uk",{required:true})+field("Company name (optional)","company",values.company,"Name as published")+readerControl(values.reader);
+    help="Scan public contact and team pages on the official domain. Check that the site permits this research.";submit="Scan website";
+  }else if(mode==="directory"){
+    fields=field("Public directory URL","url",values.url,"https://association.org/members",{required:true,wide:true});
+    if(values.url===ANIMATION_DIRECTORY){
+      fields+=field("Location","location",values.location,"e.g. United Kingdom")+field("Studio keyword","query",values.query,"e.g. stop motion");
+      help="Search animation studio listings from AnimStudios.org (CC BY 4.0).";
+    }else{
+      extras=button("Use the animation directory","animation-directory","",{icon:"directory"});
+      help="Use a trade directory that permits collection and links to company websites.";
+    }
+    submit="Find companies";
+  }else{
+    fields=field("Company keyword","query",values.query,"e.g. Production")+field("Registered location","location",values.location,"e.g. London")+`<label class="field">Industry<select name="sector">${option("","Any industry",values.sector)}${["Film & TV","Podcast & audio","Advertising","Software","Talent & management"].map(s=>option(s,s,values.sector)).join("")}</select></label>`+field(registryConfigured?"Override configured key (optional)":"Companies House REST API key","key","","Enter API key",{type:"password",secret:true,required:!registryConfigured});
+    help="Find active UK legal entities. Confirm an official website to research their contacts.";submit="Search register";
+  }
+  return `<form id="discover-form" class="pad"><div class="form-grid">${fields}</div>${extras?`<div class="form-help">${extras}</div>`:""}<div class="form-foot"><p>${escape(help)}</p><button type="submit" class="btn primary" ${busy()?"disabled":""}>${escape(submit)} ${icon("arrow")}</button></div></form>`;
+}
+function jobPanel(){
+  const j=liveJob;if(!j)return "";
+  const pending=["running","queued"].includes(j.status),failed=j.status==="failed";
+  const label=failed?"Research stopped":pending?(j.status==="queued"?"Research queued":"Research in progress"):"Research complete";
+  const count=j.count||0;
+  const detail=failed?(j.error||"The source could not be read."):(pending?"Checking the selected source…":(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
+  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed&&count?button("Open review queue","review","",{icon:"review"}):""}</div></article>`;
+}
+function discoverView(){
+  return heading("Discover companies","Find organisations and research the business contacts they publish.")+
+    `<section class="panel discovery-panel"><div class="discovery-band"><div class="topography" aria-hidden="true">${"<i></i>".repeat(10)}</div><h2>Start your research</h2><p>Choose a source to find companies or scan an official website.</p></div><div class="modes" role="group" aria-label="Research source">${Object.keys(MODES).filter(m=>m!=="research"||!demo).map(m=>`<button class="mode" data-mode="${m}" aria-pressed="${mode===m}">${icon(modeIcons[m])}${MODES[m]}</button>`).join("")}</div>${discoverForm()}</section>
+    <div id="job-slot">${jobPanel()}</div>
+    <section class="demo-card">${tile("play")}<div class="grow"><h3>${demo?"Replay the sample directory":"Try the sample workspace"}</h3><p>Follow a synthetic studio from directory listing to sourced shortlist.</p></div>${button(demo?"Discover sample studio":"Open demo",demo?"demo-run":"enter-demo","",{icon:"arrow",disabled:busy()})}</section>
+    <div class="section-head"><h2>Recent activity</h2></div><section class="panel">${readHistory()}</section>`;
+}
+function rowById(rows,id){return rows.find(r=>String(r.id)===String(id));}
+function describeLead(r){return [r.name?r.company:"Organisation",r.role,r.sector,r.location].filter(Boolean).join(" · ");}
+function contacts(row){return Array.isArray(row.contacts)?row.contacts:[];}
+function signalDetails(c){
+  const fields=[["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
+  return `<details><summary>Verification details</summary><dl>${fields.filter(([,value])=>value).map(([label,value])=>`<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`).join("")}</dl></details>`;
+}
+function evidence(c,index,selectable){
+  const clickable=["Professional profile","Business form"].includes(c.type)?safeLink(c.value,c.value):"";
+  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${index}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${c.excerpt?`<p>${escape(c.excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}</div></div></div>`;
+}
+function leadFields(r){
+  return field("Company name","company",r.company,"Company",{required:true})+field("Official website","website",r.website,"example.co.uk")+
+    (r.name?field("Full name","name",r.name,"Name",{required:true})+field("Role","role",r.role,"Role as published"):"")+
+    field("Sector","sector",r.sector,"Industry or sector")+field("Location","location",r.location,"City or region");
+}
+function matchFlag(match){
+  return chip(({new:"New record",duplicate:"Existing match",conflict:"Resolve match",suppressed:"Suppressed",restricted:"Restricted"})[match]||match||"New record",match==="conflict"?"amber":"");
+}
+function fitCard(fit){
+  if(!fit?.possible)return "";
+  const matches=(fit.matches||[]).map(m=>`<div class="role-claim"><strong>${escape(m.criterion)}</strong><div class="meta">${escape(m.text)}</div>${safeLink(m.url,"View evidence")}</div>`).join("");
+  return `<div class="group"><div class="row-head"><h3>Lead fit</h3>${chip(fit.score+" / "+fit.possible+" fit points","green")}</div><p>${escape(fit.mode||"Research")} · Based on matched source evidence.</p>${matches}</div>`;
+}
+function reviewView(){
+  const entries=state.review;
+  const rows=entries.map(r=>`<article class="review-row">${tile(r.name?"person":"company")}<div class="grow"><h3>${escape(r.name||r.company)}</h3><div class="meta">${escape(describeLead(r))}</div><div class="meta">${escape(r.source||"Local source")} · ${r.held?"Restricted · ":""}${contacts(r).length} contact ${contacts(r).length===1?"finding":"findings"}</div></div>${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit points","green"):""}${matchFlag(r.match)}${button("Review","inspect-review","",{id:r.id})}</article>`).join("");
+  return heading("Review queue","Check each source and choose which findings to add to your workspace.")+`<div class="section-head"><h2>Pending review</h2>${chip(String(entries.length))}</div><section class="panel">${rows||empty("review","Your queue is clear","New discoveries and CSV imports appear here for review.",button("Discover companies","discover","primary",{icon:"discover"}))}</section>`;
+}
+function openReview(id){
+  const r=rowById(state.review,id);if(!r)return;
+  activeDrawer={type:"review",id};
+  const routes=contacts(r);
+  const matches=r.matches||[];
+  let conflict="";
+  if(r.match==="conflict")conflict=`<div class="group"><h3>Resolve identity</h3><div class="note warn">${escape(r.reason||"Multiple records could match. Choose how to keep this evidence.")}</div><label class="field form-help">Apply this finding to<select required name="resolution"><option value="">Choose a record</option><option value="separate">Keep as a separate record</option>${matches.map(m=>option("link:"+m.id,[m.name||m.company,m.name&&m.company,m.role].filter(Boolean).join(" · "),"")).join("")}</select></label></div>`;
+  else if(r.match==="duplicate")conflict=`<div class="group"><div class="note">${escape(r.reason||"This finding matches an existing record. Accept it to add its evidence.")}</div></div>`;
+  const body=`<form id="review-form" data-id="${escape(id)}"><div class="group"><div class="row-head"><h3>Record source</h3>${matchFlag(r.match)}</div><p>${escape(r.source||"Local source")} ${r.observed?"· "+escape(dateLabel(r.observed)):""}</p>${safeLink(r.source_url,r.source_url)}</div>${fitCard(r.research_fit)}${conflict}<div class="group"><h3>Record details</h3><div class="form-grid">${leadFields(r)}</div></div><div class="group"><h3>Contact evidence</h3>${routes.length?`<p>Keep the channels supported by the source.</p>${routes.map((c,i)=>evidence(c,i,true)).join("")}`:`<p>Accept this record to continue researching its official website.</p>`}</div></form>`;
+  modal(r.name||r.company,"Review candidate · "+describeLead(r),body,
+    button("Reject","reject","danger",{id})+`<button class="btn primary" type="submit" form="review-form">${icon("check")} Accept finding</button>`,true);
+}
+function visibleRows(){
+  const query=(filters.query||"").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return state.leads.filter(r=>{
+    if(view==="saved"&&!r.saved)return false;
+    if(view==="finder"&&((searchScope==="working"&&!r.usable)||(searchScope==="research"&&r.usable)))return false;
+    if(["company","role","location","sector"].some(k=>filters[k]&&filters[k]!==r[k]))return false;
+    if(filters.route&&!contacts(r).some(c=>c.type===filters.route))return false;
+    const text=[r.company,r.name,r.website,r.role,r.sector,r.location].join(" ").toLowerCase();
+    return query.every(k=>text.includes(k));
+  });
+}
+function filterFor(key,label,values){
+  return `<select aria-label="${escape(label)}" data-filter="${key}">${option("","All "+label.toLowerCase(),filters[key]||"")}${values.map(v=>option(v,v,filters[key])).join("")}</select>`;
+}
+function leadRow(r){
+  const types=[...new Set(contacts(r).map(c=>c.type))];
+  return `<tr><td><input type="checkbox" data-select-id="${escape(r.id)}" aria-label="Select ${escape(r.name||r.company)}"${selected.has(String(r.id))?" checked":""}${r.usable?"":" disabled"}></td><td><button class="lead-name" data-action="open" data-id="${escape(r.id)}">${escape(r.name||r.company)}</button><div class="meta">${escape(r.name?r.company:(r.website||r.location||"Organisation"))}</div></td><td>${escape(r.role||r.sector||"—")}<div class="meta">${escape(r.location||"")}</div></td><td><div class="chips">${types.length?types.map(t=>chip(t,/Named|Direct/.test(t)?"green":"")).join(""):chip("Research only","amber")}</div></td><td><button class="icon-btn" data-action="bookmark" data-id="${escape(r.id)}" aria-label="${r.saved?"Remove from shortlist":"Save to shortlist"}" title="${r.saved?"Remove from shortlist":"Save to shortlist"}" aria-pressed="${!!r.saved}"${!r.usable&&!r.saved?" disabled":""}>${icon("saved")}</button></td></tr>`;
+}
+function renderTable(){
+  const section=$("#results");if(!section)return;
+  const eligible=visibleRows(),exportable=eligible.filter(r=>r.usable);
+  const endPage=Math.max(0,Math.ceil(eligible.length/PAGE_SIZE)-1);page=Math.min(Math.max(0,page),endPage);
+  const chosen=new Set(exportable.map(r=>String(r.id)));selected=new Set([...selected].filter(id=>chosen.has(id)));
+  const slice=eligible.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE);
+  if(!eligible.length){
+    const hasFilters=Object.values(filters).some(Boolean);
+    let title=hasFilters?"No matches":view==="saved"?"Your shortlist is empty":searchScope==="research"?"No leads awaiting research":"No working leads yet";
+    let desc=hasFilters?"Clear a filter or try a broader search.":view==="saved"?"Open a lead with a usable channel and choose Save to shortlist.":searchScope==="research"?"Accepted companies without a usable channel will appear here.":"Review published channels to build your working list.";
+    let next=hasFilters?button("Clear filters","clear-filters"):view==="saved"?button("Open lead finder","finder"):button("Discover companies","discover","primary");
+    if(!hasFilters&&view==="finder"&&searchScope==="working"&&state.leads.some(r=>!r.usable))next=button("Open research records","research","primary");
+    section.innerHTML=empty("finder",title,desc,next);return;
+  }
+  const all=exportable.length>0&&selected.size===exportable.length;
+  section.innerHTML=`<div class="list-toolbar"><label><input type="checkbox" id="select-all" aria-label="Select all filtered working leads"${all?" checked":""}${exportable.length?"":" disabled"}>${selected.size?selected.size+" selected":eligible.length+" records"}</label>${button(selected.size?"Export selected":"Export filtered","export","xs",{icon:"download",disabled:!exportable.length})}</div><div class="table-scroll"><table class="lead-table"><thead><tr><th aria-label="Select"></th><th>Lead</th><th>Role or sector</th><th>Contact channels</th><th aria-label="Shortlist"></th></tr></thead><tbody>${slice.map(leadRow).join("")}</tbody></table></div><div class="foot"><span>${page*PAGE_SIZE+1}–${Math.min((page+1)*PAGE_SIZE,eligible.length)} of ${eligible.length}</span><div class="actions">${button("Previous","prev","xs",{disabled:!page})}${button("Next","next","xs",{disabled:page>=endPage})}</div></div>`;
+  $("#select-all").indeterminate=selected.size>0&&!all;
+}
+function finderView(){
+  const saved=view==="saved",data=state.leads;
+  const metric=(label,n)=>`<div class="metric"><span>${label}</span><strong>${n.toLocaleString()}</strong></div>`;
+  const unique=k=>[...new Set(data.map(r=>r[k]).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  return heading(saved?"Shortlist":"Lead finder",saved?"Export selected or filtered leads with their source evidence.":"Search working leads or return to companies that still need contact research.")+
+    (!saved?`<div class="metric-strip">${metric("Working leads",data.filter(r=>r.usable).length)}${metric("Research only",data.filter(r=>!r.usable).length)}${metric("Shortlisted",data.filter(r=>r.saved).length)}</div>`:"")+
+    `<section class="panel">${saved?"":`<div class="modes" role="group" aria-label="Record scope">${[["working","Working leads"],["research","Research only"],["all","All records"]].map(([v,l])=>`<button class="mode" aria-pressed="${v===searchScope}" data-scope="${v}">${l}</button>`).join("")}</div>`}
+    <div class="filters"><div class="search-field">${icon("search")}<input type="search" id="query" aria-label="Search leads" placeholder="Search name, company, role or location" value="${escape(filters.query||"")}"></div><div class="filter-row">${filterFor("company","Companies",unique("company"))}${filterFor("sector","Sectors",unique("sector"))}${filterFor("location","Locations",unique("location"))}${filterFor("role","Roles",unique("role"))}${filterFor("route","Channels",CHANNELS)}</div></div><div id="results"></div></section>`;
+}
+function openLead(id){
+  const r=rowById(state.leads,id);if(!r)return;
+  activeDrawer={type:"lead",id};
+  const cs=contacts(r),org=cs.filter(c=>c.scope==="company"),personal=cs.filter(c=>c.scope!=="company");
+  function list(label,items){return `<div class="group"><h3>${label}</h3>${items.length?items.map((c,i)=>evidence(c,i,false)).join(""):`<p>No ${label.toLowerCase()} on file.</p>`}</div>`;}
+  const claims=r.claims||[];
+  const fit=[...(r.record_sources||[])].reverse().find(s=>s.research_fit)?.research_fit;
+  const claimSection=claims.length?`<div class="group"><h3>Role and employer evidence</h3>${claims.map(c=>`<div class="role-claim"><strong>${escape([c.role,c.company].filter(Boolean).join(" · ")||"Employer claim")}</strong><div class="meta">${escape([c.relationship,c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${safeLink(c.url,"View source")}</div>`).join("")}</div>`:"";
+  const body=`<div class="group"><div class="actions">${chip(r.usable?"Working lead":"Research only",r.usable?"green":"amber")}${r.saved?chip("Shortlisted","green"):""}</div><dl>${[["Organisation",r.company],["Sector",r.sector],["Location",r.location],["Registered number",r.registry_number],["Record source",r.source]].filter(([,v])=>v).map(([l,v])=>`<dt>${l}</dt><dd>${escape(v)}</dd>`).join("")}</dl><div class="actions form-help">${safeLink(r.website,"Official website")}${safeLink(r.source_url,"Record source")}</div></div>
+    ${fitCard(fit)}${list("Company routes",org)}${r.name||personal.length?list("Individual routes",personal):""}${claimSection}
+    <div class="group"><h3>Research this company</h3><p>Scan its official site and review any new evidence.</p><form id="lead-scan" data-id="${escape(r.id)}" class="stack form-help">${field("Official website","site",r.website,"example.co.uk",{required:true})}${readerControl()}<div><button type="submit" class="btn primary"${busy()?" disabled":""}>${icon("globe")} Scan website</button></div></form></div>`;
+  modal(r.name||r.company,describeLead(r),body,button("Edit details","edit","",{id,icon:"edit"})+button(r.saved?"Remove from shortlist":"Save to shortlist","bookmark","primary",{id,icon:"saved",disabled:!r.usable&&!r.saved}),true);
+}
+function editLead(id){
+  const r=rowById(state.leads,id);if(!r)return;
+  activeDrawer={type:"edit",id};
+  modal("Edit lead",r.name||r.company,`<form id="edit-form" data-id="${escape(id)}" class="form-grid">${leadFields(r)}</form>`,button("Cancel","open","",{id})+`<button type="submit" form="edit-form" class="btn primary">Save changes</button>`);
+}
+function settingsView(){
+  const row=(ico,title,description,actions)=>`<div class="setting">${tile(ico)}<div class="grow"><h3>${title}</h3><p>${description}</p><div class="actions">${actions}</div></div></div>`;
+  return heading("Workspace settings","Manage local imports, backups and contact restrictions.")+
+    `<section class="panel">${row("database",demo?"Synthetic demo database":"Private database","This workspace stores leads and evidence in SQLite on this Mac. Backups and exports contain your selected data.",button("Back up workspace","backup","",{icon:"download"})+button("Restore backup","restore-file"))}
+    ${row("upload","Import leads","Preview duplicates and ambiguous matches before sending CSV records to the review queue.",button("Import CSV","import","",{icon:"upload"})+button("Download CSV template","template"))}
+    ${row("shield","Suppress a contact value","Remove a restricted email, number or profile from working records and block the same value on future imports and scans.",button("Suppress a value","suppress-form"))}
+    ${!demo?row("globe","Firecrawl Local",firecrawlAvailable?"Available on this Mac. Select it during a website scan to read more page content locally.":"Install Firecrawl Local to enable an additional local website reader.",safeLink("https://docs.firecrawl.dev/quickstarts/firecrawl-local","Firecrawl Local setup")):""}
+    ${row("play","Synthetic demo","The sample directory and studio pages run offline in their own database.",button(demo?"Return to my workspace":"Open demo",demo?"leave-demo":"enter-demo"))}</section>`;
+}
+function render(){
+  syncShell();if(!ready)return;
+  document.title=VIEWS[view]+" · PROSPECTRA";$("#view").setAttribute("aria-busy","false");
+  $("#view").innerHTML=view==="discover"?discoverView():view==="review"?reviewView():view==="settings"?settingsView():finderView();
+  if(view==="finder"||view==="saved")renderTable();
+}
+function rememberForm(){
+  const form=$("#discover-form");if(!form)return;
+  const fields=Object.fromEntries(new FormData(form));delete fields.key;searchParams[mode]=fields;
+}
+function updateJobPanel(){
+  const slot=$("#job-slot");if(slot)slot.innerHTML=jobPanel();
+}
+async function watchJob(id,token){
+  try{
+    let failures=0;
+    while(token===epoch){
+      let j;
+      try{j=await api("jobs/"+encodeURIComponent(id));failures=0;}
+      catch(e){if(++failures>=3)throw e;await new Promise(done=>setTimeout(done,850));continue;}
+      if(token!==epoch)return;
+      liveJob=j;updateJobPanel();
+      if(!["queued","running"].includes(j.status)){
+        sessionStorage.removeItem(jobKey());
+        await refresh();
+        if(view!=="discover")notice(j.status==="complete"?(j.summary||"Research complete. Open the review queue."):j.error,j.status==="failed");
+        return;
+      }
+      await new Promise(done=>setTimeout(done,600));
+    }
+  }catch(e){
+    if(token!==epoch)return;
+    liveJob={id,status:"failed",error:e.message};sessionStorage.removeItem(jobKey());render();notice(e.message,true);
+  }
+}
+async function startJob(kind,params){
+  if(busy()){notice("Research is already running. Open Discover to see its progress.");return;}
+  const token=epoch;
+  jobBusy=true;liveJob={status:"queued",count:0};render();
+  try{
+    const created=await api("jobs",{...params,kind});if(token!==epoch)return;
+    liveJob={...created,count:0};sessionStorage.setItem(jobKey(),created.id);
+    void watchJob(created.id,token);
+  }catch(e){if(token===epoch){liveJob={status:"failed",error:e.message};render();}throw e;}
+  finally{if(token===epoch){jobBusy=false;updateJobPanel();if(!busy())render();}}
+}
+async function switchWorkspace(target){
+  if(demo===target)return;
+  epoch++;demo=target;sessionStorage.setItem("prospectra.mode",demo?"demo":"private");
+  liveJob=null;jobBusy=false;ready=false;mode=target?"directory":"research";state={leads:[],review:[],history:[]};activeDrawer=null;
+  importCSV="";restoreBackup=null;filters={};searchScope="working";for(const k of Object.keys(searchParams))searchParams[k]={};
+  $("#modal").close();navigate("discover");$("#view").innerHTML="<p>Opening your workspace…</p>";
+  await refresh();
+  const pending=sessionStorage.getItem(jobKey());
+  if(pending){liveJob={id:pending,status:"running"};render();void watchJob(pending,epoch);return;}
+  if(demo){
+    if(state.review.length){navigate("review");return;}
+    if(state.leads.some(r=>r.saved)){navigate("saved");return;}
+    if(state.leads.length){searchScope="all";navigate("finder");return;}
+    await runDemoDirectory();
+  }
+}
+async function runDemoDirectory(){
+  if(!demo)return;
+  navigate("discover");mode="directory";searchParams.directory={url:DEMO_DIRECTORY};await startJob("directory",{url:DEMO_DIRECTORY});
+}
+async function accept(form){
+  const id=form.dataset.id,r=rowById(state.review,id);if(!r)return;
+  const data=Object.fromEntries(new FormData(form)),resolution=data.resolution||"";delete data.resolution;
+  const edits=Object.fromEntries(Object.entries(data).filter(([key,value])=>value!==(r[key]||"")));
+  const checked=new Set([...form.querySelectorAll(".candidate-channel:checked")].map(el=>Number(el.value)));
+  if(checked.size!==contacts(r).length)edits.contacts=contacts(r).filter((_,i)=>checked.has(i));
+  const payload={id:r.id,decision:"accept",edits};
+  if(resolution==="separate")payload.resolution="separate";
+  else if(resolution.startsWith("link:")){payload.resolution="link";payload.target_id=resolution.slice(5);}
+  const result=await action("review",payload);
+  $("#modal").close();await refresh();
+  const accepted=result.lead_id!=null&&rowById(state.leads,result.lead_id);
+  if(accepted){openLead(accepted.id);}
+  else notice("Finding accepted.");
+}
+async function bookmark(id){
+  const r=rowById(state.leads,id);if(!r)return;
+  const on=!r.saved;await action("save",{id:r.id,saved:on});await refresh();
+  if($("#modal").open)openLead(id);
+  else notice(on?"Lead saved to your shortlist.":"Lead removed from your shortlist.");
+}
+async function exportLeads(){
+  const ids=visibleRows().filter(r=>r.usable&&(!selected.size||selected.has(String(r.id)))).map(r=>r.id);
+  if(!ids.length)return;
+  const result=await action("export",{ids});
+  if(!result.count)throw Error("The selected leads have no exportable channels. Refresh your workspace.");
+  download(demo?"PROSPECTRA_demo_shortlist.csv":`PROSPECTRA_${view==="saved"?"shortlist":"leads"}.csv`,result.csv,"text/csv;charset=utf-8");
+}
+async function previewImport(file){
+  if(file.size>12_000_000)throw Error("Choose a CSV smaller than 12 MB.");
+  const contents=await file.text(),preview=await action("import-preview",{csv:contents});importCSV=contents;
+  const rows=preview.rows||[];
+  const counts=rows.reduce((n,r)=>{const k=r.match||"new";n[k]=(n[k]||0)+1;return n;},{});
+  const body=`<div class="stack"><p>${escape(file.name)} · ${escape(preview.total)} rows</p><div class="chips">${Object.entries(counts).map(([k,n])=>chip(n+" "+({new:"new",duplicate:"existing matches",conflict:"ambiguous matches"}[k]||k),k==="conflict"?"amber":"")).join("")}</div><p class="small">Accept or reject each candidate in the review queue. Existing matches keep their saved evidence.</p><div class="import-table"><table><thead><tr><th>Record</th><th>Match</th></tr></thead><tbody>${rows.slice(0,150).map(r=>`<tr><td><strong>${escape(r.name||r.company)}</strong><div class="meta">${escape(r.name?r.company:"")}</div></td><td>${matchFlag(r.match)}<div class="meta">${escape(r.reason||"")}</div></td></tr>`).join("")}</tbody></table></div>${rows.length>150?"<p class='small'>Showing the first 150 preview rows.</p>":""}</div>`;
+  activeDrawer=null;modal("Preview CSV import","Review duplicate and identity matches",body,button("Cancel","close")+button("Send to review","import-confirm","primary",{disabled:!preview.total}));
+}
+function previewRestore(file,backup){
+  if(!backup||typeof backup!=="object")throw Error("Choose a PROSPECTRA backup file.");
+  restoreBackup=backup;activeDrawer=null;
+  const legacy=backup.version===1;
+  modal("Restore this backup?",file.name,`<p>${legacy?"Records from this prototype backup will be staged for review.":"This replaces the current workspace records, review queue and shortlist. Existing suppressions continue to apply."}</p>`,button("Cancel","close")+button(legacy?"Stage records":"Restore workspace","restore-confirm","primary"));
+}
+function suppressForm(){
+  activeDrawer=null;modal("Suppress a contact","This applies to the current workspace.",`<form id="suppress-form" class="stack">${field("Restricted email, number or profile","value","","Enter the exact value",{required:true,wide:true})}<div class="note warn">Suppression removes this value from contact fields and prevents it from reappearing in new findings and exports.</div></form>`,button("Cancel","close")+`<button class="btn danger" type="submit" form="suppress-form">Suppress value</button>`);
+}
+function focusSearch(){filters={};searchScope="all";navigate("finder");$("#query")?.focus();}
+async function clickAction(el){
+  const task=el.dataset.action,id=el.dataset.id;
+  if(el.dataset.view){navigate(el.dataset.view);return;}
+  if(el.dataset.mode){rememberForm();mode=el.dataset.mode;render();return;}
+  if(el.dataset.scope){searchScope=el.dataset.scope;page=0;selected.clear();render();return;}
+  if(!task)return;
+  if(task==="close"){$("#modal").close();return;}
+  if(task==="animation-directory"){searchParams.directory={url:ANIMATION_DIRECTORY,location:"United Kingdom"};mode="directory";render();return;}
+  if(task==="discover"||task==="review"||task==="finder"){navigate(task);return;}
+  if(task==="search"){focusSearch();return;}
+  if(task==="prev"||task==="next"){page+=task==="next"?1:-1;renderTable();return;}
+  if(task==="clear-filters"){filters={};selected.clear();page=0;render();return;}
+  if(task==="research"){searchScope="research";navigate("finder");return;}
+  if(task==="open"){openLead(id);return;}
+  if(task==="edit"){editLead(id);return;}
+  if(task==="inspect-review"){openReview(id);return;}
+  if(task==="import"){$("#import-file").click();return;}
+  if(task==="restore-file"){$("#restore-file").click();return;}
+  if(task==="suppress-form"){suppressForm();return;}
+  if(task==="template"){
+    download("PROSPECTRA_import_template.csv","company,name,role,website,location,sector,registry_number,company_email,company_phone,named_work_email,direct_business_phone,unconfirmed_phone,business_form,linkedin,source_url,source_id,suppressed\r\n","text/csv");return;
+  }
+  el.disabled=true;
+  try{
+    if(task==="enter-demo"||task==="leave-demo"){await switchWorkspace(task==="enter-demo");return;}
+    if(task==="demo-run"){await runDemoDirectory();return;}
+    if(task==="bookmark"){await bookmark(id);return;}
+    if(task==="export"){await exportLeads();return;}
+    if(task==="retry"){await init();return;}
+    if(task==="reject"){
+      await action("review",{id:rowById(state.review,id)?.id,decision:"reject"});$("#modal").close();await refresh();notice("Finding rejected.");return;
+    }
+    if(task==="backup"){
+      const result=await action("backup",{});download(`PROSPECTRA_${demo?"demo_":""}backup_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(result.backup,null,2),"application/json");return;
+    }
+    if(task==="import-confirm"){
+      const result=await action("import",{csv:importCSV});importCSV="";$("#modal").close();await refresh();navigate("review");notice(`${result.count} records staged for review.`);return;
+    }
+    if(task==="restore-confirm"){
+      await action("restore",{backup:restoreBackup});restoreBackup=null;$("#modal").close();await refresh();navigate("review");notice("Workspace restored.");return;
+    }
+  }finally{if(el.isConnected)el.disabled=false;}
+}
+document.addEventListener("click",event=>{
+  const button=event.target.closest("button");if(!button||(button.type==="submit"&&button.form)||button.disabled)return;
+  void clickAction(button).catch(e=>notice(e.message,true));
+});
+document.addEventListener("input",event=>{
+  if(event.target.id==="query"){filters.query=event.target.value;page=0;selected.clear();renderTable();}
+});
+document.addEventListener("change",async event=>{
+  const el=event.target;
+  if(el.dataset.filter){filters[el.dataset.filter]=el.value;page=0;selected.clear();renderTable();return;}
+  if(el.dataset.selectId!==undefined){if(el.checked)selected.add(el.dataset.selectId);else selected.delete(el.dataset.selectId);renderTable();return;}
+  if(el.id==="select-all"){selected=el.checked?new Set(visibleRows().filter(r=>r.usable).map(r=>String(r.id))):new Set();renderTable();return;}
+  if(!["import-file","restore-file"].includes(el.id)||!el.files?.length)return;
+  const file=el.files[0];el.value="";
+  try{
+    if(el.id==="import-file"){await previewImport(file);return;}
+    if(file.size>40_000_000)throw Error("Choose a backup smaller than 40 MB.");
+    let backup;try{backup=JSON.parse(await file.text());}catch{throw Error("The backup is not valid JSON.");}
+    previewRestore(file,backup);
+  }catch(e){notice(e.message,true);}
+});
+document.addEventListener("submit",async event=>{
+  event.preventDefault();const form=event.target;
+  if(form.dataset.busy)return;form.dataset.busy="true";
+  const submit=event.submitter;if(submit)submit.disabled=true;
+  const values=Object.fromEntries(new FormData(form));
+  try{
+    if(form.id==="discover-form"){rememberForm();await startJob(mode,values);}
+    else if(form.id==="review-form")await accept(form);
+    else if(form.id==="edit-form"){
+      const r=rowById(state.leads,form.dataset.id);
+      await action("edit",{id:r.id,fields:values});await refresh();openLead(r.id);
+    }else if(form.id==="lead-scan"){
+      const r=rowById(state.leads,form.dataset.id);
+      $("#modal").close();mode="scan";searchParams.scan={site:values.site,company:r.company,reader:values.reader};navigate("discover");
+      await startJob("scan",{site:values.site,company:r.company,name:r.name,reader:values.reader,sector:r.sector,location:r.location,registry_number:r.registry_number});
+    }else if(form.id==="suppress-form"){
+      await action("suppress",{value:values.value});$("#modal").close();await refresh();notice("Suppression applied.");
+    }
+  }catch(e){notice(e.message,true);}
+  finally{delete form.dataset.busy;if(submit?.isConnected)submit.disabled=false;}
+});
+document.addEventListener("keydown",event=>{
+  if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="k"&&!$("#modal").open){event.preventDefault();focusSearch();}
+});
+$("#modal").addEventListener("close",()=>{if(!$("#modal").open){activeDrawer=null;importCSV="";restoreBackup=null;}});
+window.addEventListener("hashchange",()=>{const next=location.hash.slice(1);if(Object.hasOwn(VIEWS,next)&&view!==next)navigate(next);});
+async function init(){
+  try{
+    const status=await api("status");registryConfigured=!!status.registry_key_configured;firecrawlAvailable=!!status.firecrawl_available;await refresh();
+    const id=sessionStorage.getItem(jobKey());if(id){liveJob={id,status:"running"};render();void watchJob(id,epoch);}
+  }catch(e){$("#view").setAttribute("aria-busy","false");$("#view").innerHTML=`<div class="panel">${empty("database","Workspace unavailable",e.message,button("Try again","retry","primary"))}</div>`;}
+}
+document.querySelectorAll("[data-icon]").forEach(el=>{el.innerHTML=icon(el.dataset.icon);});
+syncShell();void init();

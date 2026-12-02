@@ -1,0 +1,90 @@
+"""Bounded on-device research jobs. Only accepted evidence becomes a lead."""
+from copy import deepcopy
+from datetime import date
+from threading import Lock, Thread
+from uuid import uuid4
+
+
+class BusyError(ValueError):
+    pass
+
+
+def scan_rows(payload, result):
+    site = payload["site"]
+    org = {"company": result["company"], "website": site, "source_url": site,
+           "source": "Company website", "registry_number": payload.get("registry_number", ""),
+           "sector": payload.get("sector", ""), "location": payload.get("location", "")}
+    rows = []
+    if result["company_contacts"]:
+        rows.append(dict(org, contacts=result["company_contacts"]))
+    for person in result["people"]:
+        source = person.get("role_source_url") or next((c["url"] for c in person["contacts"] if c.get("url")), site)
+        rows.append(dict(org, name=person["name"], role=person["role"], role_source_url=person.get("role_source_url",""),
+                         observed=date.today().isoformat(), source_url=source, role_claims=person.get("role_claims", []), contacts=person["contacts"]))
+    return rows
+
+
+class ResearchJobs:
+    def __init__(self):
+        self.lock = Lock()
+        self.items = {}
+
+    def get(self, workspace, job_id):
+        with self.lock:
+            job = self.items.get((workspace, job_id))
+            if not job:
+                raise KeyError(job_id)
+            return deepcopy(job)
+
+    def start(self, workspace, store, kind, payload, action):
+        job_id = uuid4().hex
+        with self.lock:
+            running = [j for j in self.items.values() if j["status"] in ("queued", "running")]
+            if len(running) >= 2:
+                raise BusyError("Two research jobs are already running. Try again when one finishes.")
+            if len(self.items) >= 128:
+                oldest = next(k for k, v in self.items.items() if v["status"] in ("complete", "failed"))
+                self.items.pop(oldest)
+            job = {"id": job_id, "kind": kind, "status": "queued", "pages": [], "count": 0}
+            self.items[(workspace, job_id)] = job
+
+        def progress(page):
+            with self.lock:
+                job["pages"].append({"url": page.get("url", ""), "status": page.get("status", "")})
+
+        def run():
+            with self.lock:
+                job["status"] = "running"
+            try:
+                if kind == "scan":
+                    result = action(payload, progress=progress)
+                    rows = scan_rows(payload, result)
+                elif kind == "research":
+                    result = action(payload, progress)
+                    rows = result["items"]
+                else:
+                    result = action(payload)
+                    rows = result["items"]
+                pages = self.get(workspace, job_id)["pages"] if result.get("use_progress_pages") else result.get("pages", [])
+                staged = store.call("stage", {"rows": rows}) if rows else {"count": 0}
+                count = staged["count"]
+                summary = f"{count} new review item{'s' if count != 1 else ''}."
+                if rows and not count:
+                    summary = "Findings already reviewed or queued."
+                elif not rows:
+                    summary = "No matching findings. Inspect the source or try another search."
+                store.call("history", {"kind": kind, "summary": summary, "pages": pages})
+                with self.lock:
+                    job.update(status="complete", count=count, pages=pages, summary=summary)
+            except Exception as exc:
+                # Do not put credential-bearing request objects or private contacts in logs.
+                error = str(exc) if isinstance(exc, ValueError) or hasattr(exc, "status") else "The local research job could not finish."
+                try:
+                    store.call("history", {"kind": kind, "summary": error, "pages": self.get(workspace, job_id)["pages"]})
+                except Exception:
+                    pass
+                finally:
+                    with self.lock:
+                        job.update(status="failed", error=error)
+        Thread(target=run, daemon=True, name="prospectra-research").start()
+        return {"id": job_id, "status": "queued"}

@@ -1,0 +1,95 @@
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import app
+from fetch_public_pages import BusinessPage
+
+def page(text,url="https://example-studios.example/contact/"):
+    result=BusinessPage()
+    result.feed(text)
+    lines,_=result.result()
+    return {"company_id":"scan","url":url,"title":"Contact and team","text":"\n".join(f"L{i}: {z}" for i,z in enumerate(lines)),
+            "status":"Read","retrieved_lines":len(lines),"source_ref":""}
+
+def invoke(path,payload):
+    status,content,body=app.dispatch("POST",path,json.dumps(payload).encode())
+    assert content.startswith("application/json")
+    return status,json.loads(body)
+
+class ProspectraTests(unittest.TestCase):
+    def test_full_company_scan(self):
+        published=page("""
+        <h1>London contact</h1><p>For enquiries email <a href="mailto:info@example-studios.example">our office</a>.</p>
+        <p>London office +44 (0)20 7031 2700</p>
+        <h2>Alex Mercer</h2><p>Producer</p><p><a href="mailto:alex.mercer@example-studios.example">Email</a></p>
+        <p>Alex Mercer direct line: +44 20 7031 2705</p>
+        <p>Team: hello@gmail.com</p>
+        <form><input type="email" placeholder="daisy@placeholder.example"><button type="submit">Send</button></form>
+        """)
+        with patch.object(app,"fetch",return_value=[published]) as fetch:
+            code,data=invoke("/api/scan",{"site":"example-studios.example","company":"Example Studios"})
+        self.assertEqual(code,200)
+        self.assertTrue(fetch.called)
+        self.assertTrue(all("company_id" in x and "name" not in x for x in fetch.call_args.args[0]))
+        self.assertEqual({x["type"] for x in data["company_contacts"]},{"Company inbox","Company phone"})
+        self.assertEqual(len(data["people"]),1)
+        self.assertEqual(data["people"][0]["name"],"Alex Mercer")
+        self.assertEqual({x["type"] for x in data["people"][0]["contacts"]},{"Direct business phone","Named work email"})
+        self.assertTrue(all(x["url"]==published["url"] for x in data["people"][0]["contacts"]))
+
+    def test_company_scope_and_empty_outcome(self):
+        with patch.object(app,"fetch",return_value=[{"url":"https://example-studios.example/","status":"Access unavailable","retrieved_lines":0}]):
+            code,data=invoke("/api/scan",{"site":"example-studios.example","name":"Existing Person"})
+        self.assertEqual((code,data["people"],data["company_contacts"]),(200,[],[]))
+        for url in ("127.0.0.1","file:///etc/passwd","https://user:password@example.org","https://example.org:8080"):
+            self.assertEqual(invoke("/api/scan",{"site":url})[0],400)
+
+    def test_unrelated_phones_and_contact_form(self):
+        published=page("""
+        <h1>Contact our production team</h1><p>London office +44 20 7031 2701</p>
+        <p>Invoicing queries: privacy@example-studios.example.</p>
+        <p>Call the sales team mobile +44 7712 345678</p>
+        <h2>Business contact form</h2><form><button type="submit">Submit</button></form>
+        """)
+        with patch.object(app,"fetch",return_value=[published]):
+            code,data=invoke("/api/scan",{"site":"example-studios.example","company":"Example Studios"})
+        self.assertEqual(code,200)
+        self.assertFalse(data["people"])
+        self.assertEqual({x["type"] for x in data["company_contacts"]},{"Company phone","Business form"})
+
+    def test_registry_uses_key_and_preserves_company_number(self):
+        response=io.BytesIO(json.dumps({"items":[{"company_number":"01234567","company_name":"Example Pictures Ltd",
+            "registered_office_address":{"locality":"London"}}]}).encode())
+        with patch.object(app,"urlopen",return_value=response) as call:
+            status,out=invoke("/api/registry",{"key":"fake-test-key","sector":"Film & TV","location":"London"})
+        self.assertEqual(status,200)
+        self.assertEqual(out["items"][0]["registry_number"],"01234567")
+        self.assertFalse(out["items"][0]["website"])
+        self.assertIn("location=London",call.call_args.args[0].full_url)
+        self.assertNotIn("fake-test-key",call.call_args.args[0].full_url)
+        self.assertIn("Basic ",call.call_args.args[0].get_header("Authorization"))
+
+    def test_directory_filters_non_company_links(self):
+        html=app.Directory()
+        html.feed("""
+          <a href="https://new-company.example.org/about">A Studios Ltd</a>
+          <a href="https://new-company.example.org/contact">A Studios contact</a>
+          <a href="https://linkedin.com/company/a">A Studios profile</a>
+          <a href="/internal">Trade directory</a>
+          <a href="https://b-studios.example.net/">Visit website</a>
+          <a href="https://c-studios.example.com/">C Studios</a>""")
+        rows=app.directory_links(html,"https://catalogue.example.edu/companies")
+        self.assertEqual([x["company"] for x in rows],["A Studios Ltd","C Studios"])
+
+    def test_static_and_unknown_routes(self):
+        self.assertEqual(app.dispatch("GET","/")[0],200)
+        self.assertEqual(app.dispatch("GET","/style.css")[0],200)
+        self.assertEqual(app.dispatch("GET","/api/status")[0],200)
+        self.assertEqual(app.dispatch("GET","/../README.md")[0],404)
+        self.assertEqual(app.dispatch("POST","/api/scan",b"[]")[0],400)
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)

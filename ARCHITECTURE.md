@@ -1,0 +1,15 @@
+# Architecture
+
+- `app.py` defines sources and applies contact and role evidence rules. `fetch_public_pages.py` bounds request count, validates addresses, checks robots and published restrictions and scopes discovered links. `firecrawl_reader.py` adds a bounded supplemental read from a separately installed executable.
+- `research_agent.py` uses the bundled Swift planner to turn the user’s brief into bounded search terms. Candidate discovery and collection remain under application control. Only the brief goes into the on-device model. Site text is matched directly and retained only as evidence for supported criteria. A manual criteria path runs on older systems.
+- `jobs.py` runs at most two research jobs at once. It stages findings before saving anything as a lead and records completed collection activity in SQLite. In-flight progress lives in memory and can be started again after a quit.
+- `workspace.py` owns schema migrations, identity resolution, claim and contact evidence, shortlist, suppression, and backups. `contact_data.py` maps CSV fields and separates syntax, published attribution, deliverability and use restrictions. `local_service.py` exposes those operations only to a local session.
+- `web/` runs in the Mac window or browser. `mac/` contains the native window, app packaging metadata and save panels. Offline sample publications live in `demo_sources.py`.
+
+## Hosted migration
+
+1. Add a server-side workspace identity and tenant ID to companies, people, lead assignments, contact channels, evidence, source history, suppression, review and job events. Move SQLite queries to a PostgreSQL repository and retain tenant-specific uniqueness and transactional writes. Enforce row-level access on all reads and writes, including exports, backups and workers.
+2. Require an account and workspace membership. Separate owner, admin, researcher and viewer rights. Audit changes, route access and exports by actor. Implement workspace retention windows and deletion, including backups and queues, while applying suppression to future imports.
+3. Move in-memory jobs to a durable queue. Record actor, requested scope, source, status, and an idempotency key. Link retry attempts to the original job. Apply per-origin throttles, a public-address guard, bounded requests and source-specific access policies.
+4. Define a provider adapter that returns source references, timestamps, ownership evidence and explicit licence scope for each record and channel. Before integrating a provider, secure permission for the intended customer display, storage, retention and export. Keep provider agreements and credential management outside contact values.
+5. Before a wider customer rollout, validate packaging on a clean Mac, sign with Developer ID and notarize. Benchmark named work email and verified direct business phone coverage on representative UK organisations. Track false attribution and cost separately by channel. Use those results to decide whether a licensed data provider can improve commercially useful coverage.

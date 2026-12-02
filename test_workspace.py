@@ -1,0 +1,157 @@
+import csv
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from workspace import Workspace
+
+
+def candidate(**kwargs):
+    return dict({"company":"Far Lantern","website":"https://far-lantern.example",
+                 "source":"Public website","source_url":"https://far-lantern.example/team","observed":"2026-01-15"},**kwargs)
+
+
+def route(kind,value,url="https://far-lantern.example/team",**extra):
+    return dict(type=kind,value=value,url=url,status="Published candidate",date="2026-01-15",**extra)
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch=tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.path=Path(self.scratch.name)/"workspace.sqlite3"
+        self.workspace=Workspace(self.path)
+
+    def call(self,action,**payload):
+        return self.workspace.call(action,payload)
+
+    def stage(self,**kwargs):
+        return self.call("stage",rows=[candidate(**kwargs)])["ids"][0]
+
+    def accept(self,**kwargs):
+        return self.call("review",id=self.stage(**kwargs),decision="accept")["lead_id"]
+
+    def test_evidence_and_shortlist_survive_restart_and_export(self):
+        cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
+        pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",
+            contacts=[route("Named work email","jamie@far-lantern.example"),route("Direct business phone","+44 1632 960041")])
+        self.call("save",id=pid,saved=True)
+        self.workspace=Workspace(self.path)
+        leads={r["id"]:r for r in self.call("state")["leads"]}
+        self.assertTrue(leads[pid]["saved"])
+        self.assertEqual({c["scope"] for c in leads[pid]["contacts"]},{"person","company"})
+        self.assertEqual({c["scope"] for c in leads[cid]["contacts"]},{"company"})
+        self.assertEqual(leads[pid]["role_status"],"Source-observed")
+        out=list(csv.DictReader(io.StringIO(self.call("export",ids=[pid])["csv"].lstrip("\ufeff"))))
+        self.assertEqual(len(out),1)
+        self.assertEqual(out[0]["named_work_email"],"jamie@far-lantern.example")
+        evidence=json.loads(out[0]["contact_evidence_json"])
+        self.assertTrue(all(c["url"] and c["date"] and c["permitted_use"]=="Unassessed" for c in evidence))
+        self.assertEqual({c["type"] for c in evidence},{"Company inbox","Named work email","Direct business phone"})
+
+    def test_sharing_requires_company_identifier(self):
+        self.accept(contacts=[route("Company phone","+44 1632 960040")])
+        person=self.accept(website="https://elsewhere.example",name="Unrelated Person")
+        self.assertFalse(next(r for r in self.call("state")["leads"] if r["id"]==person)["usable"])
+
+    def test_supplied_consumer_and_form_validation(self):
+        f=self.accept(name="Test User",contacts=[
+            route("Business form","javascript:alert(1)"),route("Named work email","sample@gmail.com"),
+            route("Professional profile","https://corp.example/account"),route("Direct business phone","+44 1632 960044",url="")])
+        r=self.call("state")["leads"][0]
+        self.assertEqual([(c["type"],c["ownership"]) for c in r["contacts"]],[("Unconfirmed phone","Unconfirmed")])
+        clean=self.accept(company="Empty",name="Other User",website="",contacts=[route("Company inbox","user@hotmail.com")])
+        self.assertEqual(self.call("export",ids=[clean])["count"],0)
+        with self.assertRaises(ValueError):self.call("save",id=clean,saved=True)
+        self.assertNotEqual(f,clean)
+
+    def test_duplicate_refresh_new_evidence_retains_edits_and_rejection(self):
+        first=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
+        self.call("edit",id=first,fields={"company":"Renamed Lantern"})
+        match=self.stage(contacts=[route("Company inbox","studio@far-lantern.example",url="https://far-lantern.example/contact")])
+        self.assertEqual(self.call("state")["review"][0]["match"],"duplicate")
+        self.assertEqual(self.call("review",id=match,decision="accept")["lead_id"],first)
+        r=self.call("state")["leads"][0]
+        self.assertEqual((len(r["contacts"]),r["company"]),(2,"Renamed Lantern"))
+        q=self.stage(company="Rejected",website="https://rejected.example")
+        self.call("review",id=q,decision="reject")
+        r=candidate(company="Rejected",website="https://rejected.example",observed="2026-12-10")
+        self.assertEqual(self.call("stage",rows=[r])["count"],0)
+        self.assertEqual(self.call("review",id=match,decision="accept")["lead_id"],first)
+
+    def test_role_changes_and_employer_conflicts(self):
+        profile="https://www.linkedin.com/in/synthetic-jamie-prospectra"
+        pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",profile=profile)
+        q=self.stage(name="Jamie Test",role="Director",profile=profile)
+        state=self.call("state")
+        self.assertEqual(state["review"][0]["match"],"conflict")
+        with self.assertRaises(ValueError):self.call("review",id=q,decision="accept")
+        self.call("review",id=q,decision="accept",resolution="link",target_id=pid)
+        self.assertEqual({c["role"] for c in self.call("state")["leads"][0]["claims"]},{"Producer","Director"})
+        q=self.stage(name="Jamie Test",role="Director",profile=profile,website="https://other.example",company="Other")
+        with self.assertRaises(ValueError):self.call("review",id=q,decision="accept",resolution="link",target_id=pid)
+        self.call("review",id=q,decision="accept",resolution="separate")
+        self.assertEqual(len(self.call("state")["leads"]),2)
+
+    def test_filename_and_source_ids_master_import_holds(self):
+        raw="Company name,Full name,Work or company inbox,Other phone (unconfirmed),Lead ID,Source record ids,Contact restriction,Suppression status\nFar Lantern,Example User,info@far-lantern.example,01632 960042,LEAD-5,A12 | A13,Hold until governance review,review_pending\n"
+        self.assertTrue(self.call("import-preview",csv=raw)["rows"][0]["held"])
+        idx=self.call("import",csv=raw)["ids"][0]
+        self.call("review",id=idx,decision="accept")
+        r=self.call("state")["leads"][0]
+        self.assertEqual(r["source_ids"],{"source_id":"LEAD-5","source_record_ids":"A12 | A13"})
+        self.assertTrue(r["held"])
+        self.assertFalse(r["contacts"])
+        self.assertEqual(self.call("export",ids=[r["id"]])["count"],0)
+        self.assertEqual(self.call("import-preview",csv=raw)["rows"][0]["match"],"duplicate")
+
+    def test_explicit_restriction_and_persistent_normalized_suppression(self):
+        val="team@far-lantern.example"
+        self.accept(contacts=[route("Company inbox",val),route("Company phone","+44 (0)1632 960044")])
+        original=self.call("backup")["backup"]
+        row=candidate(company="Other",contacts=[{"type":"Company inbox","value":val.upper(),"suppressed":True}])
+        self.call("stage",rows=[row])
+        self.call("suppress",value="+44 1632 960044")
+        self.assertFalse(self.call("state")["leads"][0]["contacts"])
+        self.assertNotIn(val,json.dumps(self.call("backup")))
+        self.call("restore",backup=original)
+        self.assertFalse(self.call("state")["leads"][0]["contacts"])
+        q=self.stage(contacts=[route("Company inbox",val)])
+        self.assertFalse(next(x for x in self.call("state")["review"] if x["id"]==q)["contacts"])
+
+    def test_csv_preview_in_batch_formula_safety_and_legacy_restore(self):
+        raw="company,website,company_phone,source_url\n=Two,https://two.example,+44 1632 960046,javascript:boo\n=Two,https://two.example,+44 1632 960046,javascript:boo\n"
+        self.assertEqual([r["match"] for r in self.call("import-preview",csv=raw)["rows"]],["new","duplicate"])
+        self.assertFalse(self.call("state")["review"])
+        ids=self.call("import",csv=raw)["ids"]
+        self.assertEqual(len(ids),1)
+        lid=self.call("review",id=ids[0],decision="accept")["lead_id"]
+        row=list(csv.DictReader(io.StringIO(self.call("export",ids=[lid])["csv"].lstrip("\ufeff"))))[0]
+        self.assertEqual(row["company"],"'=Two")
+        self.assertTrue(row["company_phone"].startswith("'+44"))
+        self.assertFalse(row["source_url"])
+        data=self.call("restore",backup={"version":1,"leads":[candidate(id="legacy1",company="Legacy Example",saved=True)]})
+        self.assertTrue(data["legacy"])
+        self.assertEqual(self.call("state")["review"][0]["source_ids"]["source_id"],"legacy1")
+
+    def test_backup_roundtrip_restore_failure_is_atomic(self):
+        pid=self.accept(name="Mira Example",role="Producer",profile="https://linkedin.com/in/mira-example-synthetic",
+                        contacts=[route("Named work email","mira@far-lantern.example")])
+        self.call("save",id=pid,saved=True)
+        self.call("history",kind="Scan",summary="1 page",pages=[{"url":"https://far-lantern.example/contact","status":"Read"}])
+        backup=self.call("backup")["backup"]
+        self.workspace=Workspace(Path(self.scratch.name)/"restored.sqlite3")
+        self.call("restore",backup=backup)
+        restored=self.call("state")
+        self.assertTrue(restored["leads"][0]["saved"])
+        self.assertEqual(restored["history"][1]["pages"][0]["status"],"Read")
+        bad=json.loads(json.dumps(backup))
+        bad["tables"]["evidence"][0]["data"]="{}"
+        with self.assertRaises(ValueError):self.call("restore",backup=bad)
+        self.assertEqual(self.call("state"),restored)
+
+
+if __name__=="__main__":
+    unittest.main()
