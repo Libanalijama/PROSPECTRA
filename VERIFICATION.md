@@ -83,3 +83,9 @@ The packaged app then checked all 88 websites from a licensed UK animation direc
 All 43 automated tests passed. They cover the UK guide fallback when no Firecrawl search completes and reject Codex-suggested sites without matching live search results. The extracted Apple Silicon build passed signature checks. The packaged browser test verified that the job panel identifies partial results and the project identifies their guide source. Choosing Codex retains the brief and location. On an isolated copy of the reported project, AAZZ Agency showed one primary email source in the table and its company email ahead of expandable enquiry forms in Review. The packaged demo still passed company and named contact review, shortlist and CSV export after restart.
 
 A live run used Codex web search on the reported UK CRM and funnels brief without a Firecrawl API key. It checked 100 company sites and found 19 companies with source-backed company or department contact details. Codex discovery found 18 of those companies, and the built-in guide contributed one. The run recorded 12 other findings and verified no direct channels for named people.
+
+## Finder launch and buyer criteria in 1.4.2
+
+Finder supplied a system-only executable path, so the installed npm Codex CLI could not start Node.js. Reproducing the failure and adding the package directories restored the existing ChatGPT login. All 44 automated tests passed, including the Finder executable path and separate source requirements for inferred industry and geography. The extracted Apple Silicon archive passed signature checks.
+
+The packaged service ran under Finder's executable path in an isolated workspace. Codex planned the UK trades brief without a supplied industry and performed 12 live search queries. The app checked 20 sites, found six companies with published outreach routes, and left one other finding for research. The browser opened the sourced outreach table and downloaded its CSV.

@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,7 +105,11 @@ class ResearchAgentTest(unittest.TestCase):
         run.side_effect=response
         brief=dict(product="GoHighLevel alternative for CRM and sales funnels", planner="codex", location="UK",
                    title="Keep this local",url=DIRECTORY)
-        plan=plan_for(brief)
+        with patch.dict(os.environ, {"PATH":"/usr/bin:/bin:/usr/sbin:/sbin"}):
+            plan=plan_for(brief)
+        paths=run.call_args.kwargs["env"]["PATH"].split(os.pathsep)
+        self.assertEqual(paths[:4],["/usr/bin","/bin","/usr/sbin","/sbin"])
+        self.assertTrue({"/test","/opt/homebrew/bin","/usr/local/bin"}.issubset(paths))
         self.assertEqual(plan["mode"],"Codex CLI")
         self.assertIn("head of performance",plan["role"])
         self.assertIn("media buying agencies campaign attribution UK",discovery_queries(plan))
@@ -249,6 +254,21 @@ class ResearchAgentTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in codex.call_args_list],[20,12])
         self.assertEqual(result["stats"]["checked"],20)
         self.assertEqual(result["stats"]["queries"],7)
+
+    @patch("research_agent.codex_terms", return_value={"industries":["UK plumbing and heating services",
+        "electrical contractors in the United Kingdom"],"workflows":["scheduling site visits"]})
+    def test_inferred_industry_and_geography_use_separate_source_evidence(self, planner):
+        plan=plan_for({"product":"A missed-call text-back service","location":"United Kingdom","planner":"codex"})
+        self.assertEqual(plan["industry"],["plumbing and heating services","electrical contractors"])
+        self.assertFalse(any("UK UK" in query or query.lower().startswith("uk ") for query in discovery_queries(plan)))
+        candidate=dict(ITEM, sector="", location="", source="Codex web search", source_url=STUDIO)
+        result={"company":"Example Plumbing","people":[],"company_contacts":[],"observations":[
+            {"url":STUDIO,"text":"We provide plumbing and heating services."}]}
+        self.assertEqual(qualify_company(candidate,result,plan,{"site":STUDIO}),[])
+        result["observations"].append({"url":STUDIO+"contact","text":"1 Test Street, BS1 1AA","address":True})
+        row=qualify_company(candidate,result,plan,{"site":STUDIO})[0]
+        sources={m["criterion"]:m["url"] for m in row["research_fit"]["matches"]}
+        self.assertEqual(sources,{"Industry":STUDIO,"Location":STUDIO+"contact"})
 
 
 if __name__ == "__main__":

@@ -87,6 +87,10 @@ def codex_request(prompt, schema, search=False):
         raise DiscoveryError("Install Codex CLI and sign in to use Codex web search.")
     env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR", "CODEX_HOME")
            if key in os.environ}
+    # Finder starts the app with a system-only PATH. The npm Codex launcher needs Node.
+    paths = env.get("PATH", os.defpath).split(os.pathsep)
+    paths.extend((str(binary.parent), "/opt/homebrew/bin", "/usr/local/bin"))
+    env["PATH"] = os.pathsep.join(dict.fromkeys(path for path in paths if path))
     try:
         with TemporaryDirectory(prefix="prospectra-planner-") as folder:
             schema_file, answer = Path(folder) / "schema.json", Path(folder) / "answer.json"
@@ -122,7 +126,9 @@ def codex_terms(brief):
               "properties": {key: {"type": "array", "items": {"type": "string"}} for key in PLAN_FIELDS}}
     prompt = (
         "Translate the supplied sales brief into a buyer search plan. Return up to four short, generic "
-        "phrases per field. Industries should describe likely buyers, roles should be real job titles, "
+        "phrases per field. Industries should be short trade or industry names likely buyers use on their own "
+        "websites, such as plumbers or electrical contractors. Keep all geographic qualifiers out of those names. "
+        "Roles should be real job titles, "
         "and workflows should be things the buyers already do or offer. Signals must describe observable "
         "events, not guesses about intent. Honour explicit criteria. For a CRM and funnels product, "
         "prefer buyers who actively manage client campaigns or lead workflows. Omit companies, people's "
@@ -198,6 +204,16 @@ def terms(explicit, suggested):
                               and 2 <= len(value.strip()) <= 75 and not re.search(r"https?://|[@<>]", value)))[:MAX_TERMS]
 
 
+def inferred_industries(suggestions, location):
+    places = "|".join(re.escape(place) for place in sorted(location, key=len, reverse=True))
+    industries = terms("", suggestions)
+    if not places:
+        return industries
+    # Site evidence proves industry and geography independently.
+    qualifier = re.compile(rf"^(?:the\s+)?(?:{places})(?:[- ]based)?[\s,–-]+|(?:\s+in|,)\s+(?:the\s+)?(?:{places})$")
+    return list(dict.fromkeys(value for industry in industries if (value := qualifier.sub("", industry).strip())))
+
+
 def plan_for(payload):
     brief = {name: clean(payload.get(name), 1000 if name == "product" else 180)
              for name in ("product", "industry", "location", "role", "signals")}
@@ -211,15 +227,16 @@ def plan_for(payload):
     requested_industry = terms(brief["industry"], [])
     industry = [alias for term in requested_industry for alias in INDUSTRY_ALIASES.get(
         {"marketing agencies":"marketing", "digital marketing agencies":"marketing"}.get(term, term), (term,))]
+    location = terms(brief["location"], [])
+    if location and location[0] in COUNTRY_UK[:2]:
+        location = list(COUNTRY_UK)
+    inferred = inferred_industries(suggestions.get("industries"), location)
     if not industry:
-        industry = terms("", suggestions.get("industries"))
+        industry = inferred
     if not industry and "animation" in brief["product"].casefold():
         industry = ["animation"]
     industry = list(dict.fromkeys(industry + [alias for equivalents in EQUIVALENT_INDUSTRIES
                     if set(industry).intersection(equivalents) for alias in equivalents]))
-    location = terms(brief["location"], [])
-    if any(location) and location[0] in COUNTRY_UK[:2]:
-        location = list(COUNTRY_UK)
     role_text = " ".join(re.findall(r"\w+", brief["role"].casefold()))
     role = terms("", suggestions.get("roles")) if role_text in ANY_ROLE else terms(brief["role"], suggestions.get("roles"))
     if role_text in ANY_ROLE and not role:
@@ -252,7 +269,7 @@ def plan_for(payload):
         "role": role, "workflow": workflows, "require_workflow": is_marketing_platform, "signal": signal,
         "mode": mode, "planner_notice": planner_notice, "title_focus": " & ".join(focus),
         "requested_industry": requested_industry,
-        "search_industries": terms("", planned.get("industries")) if not requested_industry else [],
+        "search_industries": inferred if planned and not requested_industry else [],
         "search_workflows": terms("", planned.get("workflows")),
     }
 
