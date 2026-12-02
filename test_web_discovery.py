@@ -1,0 +1,29 @@
+from pathlib import Path
+import os
+import unittest
+from unittest.mock import patch
+
+from web_discovery import search_companies
+
+
+class WebDiscoveryTests(unittest.TestCase):
+    @patch("web_discovery.executable", return_value=Path("/test/firecrawl-local"))
+    @patch("web_discovery.run_json")
+    def test_keyless_search_returns_company_hints_and_skips_directory_hits(self, run, binary):
+        run.return_value = (0, {"success": True, "data": {"web": [
+            {"title": "Top UK Marketing Agencies", "url": "https://clutch.co/uk/digital-marketing"},
+            {"title": "Marketing Automation - Example Studio", "url": "https://example-studio.example/marketing-automation/"},
+            {"title": "Example Team", "url": "https://linkedin.com/company/example"},
+            {"title": "Internal", "url": "http://localhost/contact"},
+        ]}})
+        with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "never-forward"}):
+            items = search_companies("marketing agency UK", 10)
+        command, env, timeout = run.call_args.args
+        self.assertEqual(command[-2:], ["--", "marketing agency UK"])
+        self.assertEqual(env["FIRECRAWL_CLOUD"], "search")
+        self.assertNotIn("FIRECRAWL_API_KEY", env)
+        self.assertEqual(env["FIRECRAWL_CLI_CREDENTIALS"], os.devnull)
+        self.assertEqual([row["company"] for row in items], ["Example Studio"])
+        self.assertEqual(items[0]["website"], "https://example-studio.example/")
+        self.assertEqual(items[0]["sector"], "")
+        self.assertEqual(items[0]["location"], "")

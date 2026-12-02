@@ -41,7 +41,15 @@ CREATE TABLE events (id TEXT PRIMARY KEY, time TEXT NOT NULL, kind TEXT NOT NULL
 """
 ADD_SOURCES = """CREATE TABLE record_sources (lead_id TEXT NOT NULL REFERENCES leads,
                     data TEXT NOT NULL, PRIMARY KEY(lead_id,data))"""
-TABLES = ("companies","people","leads","channels","evidence","claims","review_queue","suppression","events","record_sources")
+ADD_RUNS = """
+CREATE TABLE review_runs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, time TEXT NOT NULL, summary TEXT NOT NULL);
+CREATE TABLE review_run_items (run_id TEXT NOT NULL REFERENCES review_runs, review_id TEXT NOT NULL REFERENCES review_queue,
+ position INTEGER NOT NULL, PRIMARY KEY(run_id,review_id));
+CREATE INDEX review_item_runs ON review_run_items(review_id);
+"""
+RUN_TABLES = {"review_runs", "review_run_items"}
+TABLES = ("companies","people","leads","channels","evidence","claims","review_queue","suppression","events",
+          "record_sources","review_runs","review_run_items")
 
 def uid():
     return uuid4().hex
@@ -169,8 +177,12 @@ class Workspace:
                 db.execute(ADD_SOURCES)
                 for row in db.execute("SELECT id,source,source_url,source_ids,observed FROM leads"):
                     self.record_source(db,row["id"],dict(row,source_ids=json.loads(row["source_ids"])))
-                db.execute("PRAGMA user_version=2")
-            elif version!=2:
+                version=2
+            if version==2:
+                for statement in ADD_RUNS.split(";"):
+                    if statement.strip():db.execute(statement)
+                db.execute("PRAGMA user_version=3")
+            elif version!=3:
                 raise ValueError("This workspace requires a newer PROSPECTRA release.")
             db.commit()
 
@@ -197,16 +209,23 @@ class Workspace:
             matcher=Matches(leads)
             suppressed=self.marks(db)
             review=[]
+            memberships={}
+            for member in db.execute("SELECT run_id,review_id,position FROM review_run_items"):
+                memberships.setdefault(member["review_id"], {})[member["run_id"]] = member["position"]
             for entry in db.execute("SELECT id,data FROM review_queue WHERE decision='pending' ORDER BY rowid"):
                 row=normalize(json.loads(entry["data"]),suppressed)
-                review.append(dict(row,id=entry["id"],**matcher.resolve(row)))
-            return dict(leads=leads,review=review,history=self.history(db))
+                review.append(dict(row,id=entry["id"],runs=memberships.get(entry["id"],{}),**matcher.resolve(row)))
+            runs=dic(db.execute("SELECT id,kind,time,summary FROM review_runs ORDER BY rowid DESC"))
+            return dict(leads=leads,review=review,runs=runs,history=self.history(db))
         if action in {"stage","import","import-preview"}:
             rows=csv_rows(p.get("csv")) if action!="stage" else as_list(p.get("rows"))
             ensure_matching_input(rows)
             if action=="import-preview":
                 return self.preview(db,rows)
-            return self.stage(db,rows)
+            run = p.get("run")
+            if action=="import":
+                run = {"id": uid(), "kind": "import"}
+            return self.stage(db,rows,run)
         if action=="review":
             return self.review(db,p)
         if action=="save":
@@ -231,11 +250,11 @@ class Workspace:
             self.event(db,"Suppression","Blocked a contact value across the workspace.")
             return {"suppressed":True}
         if action=="backup":
-            return {"backup":{"format":"prospectra-local","version":2,"tables":{t:dic(db.execute(f"SELECT * FROM {t}")) for t in TABLES}}}
+            return {"backup":{"format":"prospectra-local","version":3,"tables":{t:dic(db.execute(f"SELECT * FROM {t}")) for t in TABLES}}}
         if action=="restore":
             return self.restore(db,p.get("backup"))
         if action=="history":
-            pages=[dict(url=safe_url(as_dict(v).get("url")),status=clean(v.get("status"),180)) for v in as_list(p.get("pages",[]),100)]
+            pages=[dict(url=safe_url(as_dict(v).get("url")),status=clean(v.get("status"),180)) for v in as_list(p.get("pages",[]),350)]
             self.event(db,clean(p.get("kind")) or "Collection",clean(p.get("summary"),500),pages)
             return {"recorded":True}
         raise ValueError("Unknown workspace action.")
@@ -326,20 +345,39 @@ class Workspace:
             matcher.add(dict(r,id="preview-"+str(i)))
         return {"rows":out,"total":len(rows)}
 
-    def stage(self,db,rows):
+    def stage(self,db,rows,run=None):
         self.apply_marks(db,explicit_suppressions(rows))
         marks=self.marks(db)
         ids=[]
+        pending=[]
         rejected={decision_key(json.loads(r[0])) for r in db.execute("SELECT data FROM review_queue WHERE decision='rejected'")}
         for raw in rows:
             if raw.get("skip_reason"):continue
             r=normalize(raw,marks)
             if decision_key(r) in rejected:continue
             qid=uid()
-            cursor=db.execute("INSERT OR IGNORE INTO review_queue VALUES (?,?,?,'pending',NULL)",(qid,fingerprint(r),pack(r)))
-            if cursor.rowcount:ids.append(qid)
+            signature=fingerprint(r)
+            cursor=db.execute("INSERT OR IGNORE INTO review_queue VALUES (?,?,?,'pending',NULL)",(qid,signature,pack(r)))
+            if cursor.rowcount:
+                ids.append(qid)
+                pending.append(qid)
+            elif run:
+                prior=db.execute("SELECT id FROM review_queue WHERE fingerprint=? AND decision='pending'",(signature,)).fetchone()
+                if prior:pending.append(prior["id"])
+        run_id=""
+        if run:
+            run=as_dict(run)
+            run_id=clean(run.get("id"),64)
+            kind=clean(run.get("kind"),40)
+            if not re.fullmatch(r"[0-9a-f]{32}",run_id) or not kind:
+                raise ValueError("This review run is invalid.")
+            summary=clean(run.get("summary"),500)
+            now=datetime.now(timezone.utc).isoformat(timespec="seconds")
+            db.execute("INSERT INTO review_runs VALUES (?,?,?,?)",(run_id,kind,now,summary))
+            db.executemany("INSERT INTO review_run_items VALUES (?,?,?)",
+                          ((run_id,qid,index) for index,qid in enumerate(dict.fromkeys(pending))))
         if ids:self.event(db,"Review",f"Staged {len(ids)} candidate(s).")
-        return {"ids":ids,"count":len(ids),"skipped":len(rows)-len(ids)}
+        return {"ids":ids,"count":len(ids),"pending_count":len(set(pending)),"run_id":run_id,"skipped":len(rows)-len(ids)}
 
     def save_contacts(self,db,r,company_id,lead_id):
         for c in r["contacts"]:
@@ -501,9 +539,11 @@ class Workspace:
             for r in rows:
                 if r.get("id"):r["source_ids"]={"source_id":r["id"]}
             return dict(self.stage(db,rows),restored=True,legacy=True)
-        if backup.get("format")!="prospectra-local" or backup.get("version")!=2:
+        if backup.get("format")!="prospectra-local" or backup.get("version") not in {2,3}:
             raise ValueError("Choose a PROSPECTRA workspace backup.")
         tables=as_dict(backup.get("tables"))
+        if backup.get("version")==2 and not RUN_TABLES.intersection(tables):
+            tables=dict(tables,review_runs=[],review_run_items=[])
         if set(tables)==set(TABLES)-{"record_sources"}:
             tables=dict(tables,record_sources=[dict(lead_id=r["id"],data=pack(dict(source=r["source"],url=r["source_url"],date=r["observed"],source_ids=json.loads(r["source_ids"])))) for r in as_list(tables["leads"],200000)])
         if set(tables)!=set(TABLES):raise ValueError("Incomplete workspace backup.")
@@ -547,5 +587,5 @@ class Workspace:
         if any(not re.fullmatch(r"[0-9a-f]{64}",r[0]) for r in db.execute("SELECT digest FROM suppression")):
             raise ValueError("Invalid suppression record.")
         for row in db.execute("SELECT pages FROM events"):
-            for page in as_list(json.loads(row[0]),100):
+            for page in as_list(json.loads(row[0]),350):
                 if page.get("url") and not safe_url(page["url"]):raise ValueError("Invalid history URL.")

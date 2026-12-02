@@ -1,4 +1,5 @@
 """Turn a product brief into a bounded, source-backed prospecting run."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import json
 import os
@@ -10,8 +11,14 @@ from analyse_pilot import EMAIL, PHONE
 from contact_data import clean, safe_url
 from jobs import scan_rows
 from source_guide import ANIMATION_DIRECTORY
+from web_discovery import DiscoveryError, public_words, search_companies
 
-MAX_COMPANIES = 4
+SCAN_LIMITS = {10, 20, 40}
+DEFAULT_SCAN_LIMIT = 20
+MAX_SCANS_AT_ONCE = 4
+UK_CITIES = ("london", "manchester", "bristol", "birmingham", "leeds", "glasgow", "edinburgh",
+             "cardiff", "belfast", "nottingham", "brighton", "liverpool", "sheffield", "newcastle", "reading",
+             "cambridge", "oxford", "southampton", "leicester", "york", "bath", "norwich", "derby")
 MAX_PERSON_CANDIDATES = 4
 MAX_TERMS = 4
 INDUSTRY_ALIASES = {
@@ -86,7 +93,8 @@ def plan_for(payload):
         if not requested_industry:
             industry = list(INDUSTRY_ALIASES["marketing"])
         if not brief["role"] or role_text in ANY_ROLE:
-            role = ["founder", "managing director", "head of marketing", "head of growth"]
+            role = ["founder", "co founder", "managing director", "chief executive", "ceo",
+                    "head of marketing", "marketing director", "head of growth", "head of crm"]
     signal = [] if brief["signals"].casefold().strip() in ANY_SIGNAL else terms(brief["signals"], suggestions.get("signals"))
     if not any((industry, role, signal, workflows)):
         raise ValueError("Add a target industry, buyer role or buying signal. Location alone is too broad.")
@@ -137,9 +145,15 @@ def fit_for(item, result, plan, person=None):
     observations = result.get("observations", [])
     stated_industry = dict(directory, text=item["sector"])
     industry_basis = [stated_industry]
-    industry_basis.extend(source for source in observations if SELF_DESCRIPTION.search(
-        " ".join(re.findall(r"\w+", source["text"].casefold()))))
+    industry_basis.extend(source for source in observations if (
+        SELF_DESCRIPTION.search(" ".join(re.findall(r"\w+", source["text"].casefold())))
+        or (item["source"] == "Firecrawl web search" and len(source["text"]) < 100
+            and match(source["text"], ("agency", "studio", "consultancy", "services", "consultants")))
+    ))
     location_basis = [directory, *observations]
+    location_terms = plan["location"]
+    if location_terms == list(COUNTRY_UK):
+        location_terms = [*location_terms, *UK_CITIES]
     role_basis = []
     if person:
         role_basis = [{"text": c["role"], "url": c["url"]} for c in person.get("role_claims", [])]
@@ -147,6 +161,7 @@ def fit_for(item, result, plan, person=None):
         role_basis = [{"text": c["role"], "url": c["url"]} for p in result["people"] for c in p.get("role_claims", [])]
     workflow_basis = [source for source in observations if (
         "/services/" in urlsplit(source["url"]).path.casefold()
+        or SELF_DESCRIPTION.search(" ".join(re.findall(r"\w+", source["text"].casefold())))
         or re.search(r"\b(?:build|manage|implement|provide|deliver|operate|set up|offer|run|our)\w*\b", source["text"], re.I)
     )]
     criteria = [
@@ -163,8 +178,9 @@ def fit_for(item, result, plan, person=None):
         if not plan[key]:
             continue
         possible += weight
+        terms_to_check = location_terms if key == "location" else plan[key]
         for source in sources:
-            query = match(source["text"], plan[key], require_affirmative=(key in {"signal", "workflow"})) if source["url"] else ""
+            query = match(source["text"], terms_to_check, require_affirmative=(key in {"signal", "workflow"})) if source["url"] else ""
             if query:
                 matches.append({"criterion": label, "term": query, "text": observed_text(source["text"]), "url": source["url"]})
                 score += weight
@@ -184,57 +200,120 @@ def candidate_sites(items):
             yield dict(item, website=url)
 
 
-def research(payload, progress, discover, guide, scan, firecrawl_available):
-    plan = plan_for(payload)
-    progress({"status": f'Prepared criteria using {plan["mode"]}',
-              "plan": {k: plan[k] for k in ("mode", "industry", "location", "role", "workflow", "signal")}})
+def discovery_queries(plan):
+    industries = plan["industry"][:3]
+    geography = "UK" if plan["location"] == list(COUNTRY_UK) else " ".join(plan["location"][:1])
+    if plan["require_workflow"]:
+        topics = ("digital marketing agency CRM automation", "email marketing agency CRM", "marketing agency sales funnels lead generation")
+    else:
+        topics = [" ".join(filter(None, (label, *(plan["workflow"][i:i+1]))))
+                  for i,label in enumerate(industries)]
+        if not topics:
+            topics = list(plan["workflow"][:2] or plan["role"][:2])
+    return list(dict.fromkeys(public_words(f"{topic} {geography}") for topic in topics if topic))[:3]
+
+
+def collect_candidates(payload, plan, guide, discover, progress, max_sites):
     directory = clean(payload.get("url"), 2000)
     items = guide({})["items"]
-    if directory or match("Animation studio", plan["industry"]):
+    search_summary = "UK guide and directories"
+    if payload.get("discovery") == "web":
+        queries = discovery_queries(plan)
+        if not queries:
+            raise DiscoveryError("Enter a target industry or a buyer role to guide the web search.")
+        discovered = []
+        successful = 0
+        for query in queries:
+            try:
+                discovered.extend(search_companies(query, min(20, max(10, max_sites))))
+                successful += 1
+            except DiscoveryError as exc:
+                if not successful:
+                    raise
+                progress({"status": str(exc) + " Using the web results already retrieved."})
+                break
+        items = items + discovered
+        search_summary = f"Firecrawl web search · {successful} {'query' if successful == 1 else 'queries'}"
+        progress({"status": f"{search_summary} · {len(discovered)} company-site candidates before deduplication"})
+    if directory or (payload.get("discovery") != "web" and match("Animation studio", plan["industry"])):
         try:
             location = clean(payload.get("location"), 100)
             if location.casefold() == "uk":
                 location = "United Kingdom"
             source = discover({"url": directory or ANIMATION_DIRECTORY, "location": location})
-            items = source["items"] if directory else items + source["items"]
+            items = source["items"] + items if payload.get("discovery") == "web" else (source["items"] if directory else items + source["items"])
             progress({"url": directory or ANIMATION_DIRECTORY, "status": f'Found {len(source["items"])} directory candidates'})
-        except (ValueError, OSError) as exc:
-            progress({"status": str(exc)[:180] or "Directory unavailable"})
         except Exception as exc:
-            if not hasattr(exc, "status"):
+            if not isinstance(exc,(ValueError,OSError)) and not hasattr(exc,"status"):
                 raise
             progress({"status": str(exc)[:180] or "Directory unavailable"})
-    ordered = sorted(candidate_sites(items), key=lambda item: candidate_score(item, plan), reverse=True)[:MAX_COMPANIES]
-    rows = []
-    for item in ordered:
+    sites = list(candidate_sites(items))
+    ordered = sorted(sites, key=lambda item: candidate_score(item, plan) + (1 if item.get("search_hint") else 0), reverse=True)
+    return ordered[:max_sites], len(sites), search_summary
+
+
+def qualify_company(item, result, plan, request):
+    if result.get("company") and result["company"] != item["company"]:
+        item = dict(item, company=result["company"])
+    company_fit = fit_for(item, result, plan)
+    matched = {entry["criterion"] for entry in company_fit["matches"]}
+    if ((plan["require_industry"] and "Industry" not in matched) or
+            (plan["location"] and "Location" not in matched) or
+            (plan["require_workflow"] and "Buyer workflow" not in matched) or
+            (not matched.intersection({"Industry", "Buyer role", "Buyer workflow", "Buying signal"}) and
+             any(plan[k] for k in ("industry", "role", "workflow", "signal")))):
+        return []
+    collected = scan_rows(request, result)
+    company = next((row for row in collected if not row.get("name")), dict(item, contacts=[]))
+    company.update(source="Lead research · " + item["source"], source_url=item["source_url"], research_fit=company_fit)
+    if item["source"] == "Firecrawl web search":
+        company["sector"] = next((m["term"].capitalize() for m in company_fit["matches"] if m["criterion"]=="Industry"),"")
+    people = {p["name"]: p for p in result["people"]}
+    named = [r for r in collected if r.get("name")]
+    for row in named:
+        row["research_fit"] = fit_for(item, result, plan, people[row["name"]])
+        row["sector"] = company["sector"]
+    if plan["role"]:
+        named = [r for r in named if any(m["criterion"] == "Buyer role" for m in r["research_fit"]["matches"])]
+    named.sort(key=lambda r: (bool(r["contacts"]), r["research_fit"]["score"]), reverse=True)
+    return [company, *named[:MAX_PERSON_CANDIDATES]]
+
+
+def research(payload, progress, discover, guide, scan, firecrawl_available):
+    plan = plan_for(payload)
+    progress({"status": f'Prepared criteria using {plan["mode"]}',
+              "plan": {k: plan[k] for k in ("mode", "industry", "location", "role", "workflow", "signal")}})
+    try:
+        max_sites = int(payload.get("max_sites", DEFAULT_SCAN_LIMIT))
+    except (ValueError, TypeError):
+        raise ValueError("Choose 10, 20 or 40 websites.") from None
+    if max_sites not in SCAN_LIMITS:
+        raise ValueError("Choose 10, 20 or 40 websites.")
+    sites, discovered, search_summary = collect_candidates(payload, plan, guide, discover, progress, max_sites)
+
+    def check(item):
         website = item["website"]
-        progress({"url": website, "status": "Checking company fit and published contacts"})
+        progress({"url": website, "status": "Checking published contacts and business fit"})
         request = dict(item, site=website, initial_page=item.get("source_url") or "",
                        reader="firecrawl" if firecrawl_available else "builtin")
-        result = scan(request, progress=progress, include_observations=True)
-        collected = scan_rows(request, result)
-        company = next((row for row in collected if not row.get("name")), dict(item, contacts=[]))
-        company.update(source="Lead research · " + item["source"], source_url=item["source_url"],
-                       research_fit=fit_for(item, result, plan))
-        matched = {entry["criterion"] for entry in company["research_fit"]["matches"]}
-        if ((plan["require_industry"] and "Industry" not in matched) or
-                (plan["location"] and "Location" not in matched) or
-                (plan["require_workflow"] and "Buyer workflow" not in matched) or
-                (not matched.intersection({"Industry", "Buyer role", "Buyer workflow", "Buying signal"}) and
-                 any(plan[k] for k in ("industry", "role", "workflow", "signal")))):
-            continue
-        rows.append(company)
-        people = {p["name"]: p for p in result["people"]}
-        named = [r for r in collected if r.get("name")]
-        for row in named:
-            row["research_fit"] = fit_for(item, result, plan, people[row["name"]])
-        if plan["role"]:
-            named = [r for r in named if any(m["criterion"] == "Buyer role" for m in r["research_fit"]["matches"])]
-        rows.extend(sorted(named, key=lambda r: r["research_fit"]["score"], reverse=True)[:MAX_PERSON_CANDIDATES])
-    rows.sort(key=lambda r: r["research_fit"]["score"], reverse=True)
-    summary = ""
-    if not rows:
-        summary = f"Checked {len(ordered)} company sites. No candidates met the research criteria."
-        if not directory:
-            summary += " A relevant trade directory can broaden the search."
-    return {"items": rows, "use_progress_pages": True, "summary": summary}
+        try:
+            result = scan(request, progress=progress, include_observations=True)
+        except Exception as exc:
+            if not isinstance(exc,(ValueError,OSError)) and not hasattr(exc,"status"):
+                raise
+            progress({"url": website, "status": "Company site could not be researched"})
+            return []
+        return qualify_company(item, result, plan, request)
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=MAX_SCANS_AT_ONCE) as pool:
+        completed = [pool.submit(check,item) for item in sites]
+        for n, task in enumerate(as_completed(completed), start=1):
+            rows.extend(task.result())
+            progress({"stats": {"checked": n, "total": len(sites), "discovered": discovered}})
+    rows.sort(key=lambda r: (-r["research_fit"]["score"], r["company"].casefold(), bool(r.get("name")), r.get("name","")))
+    stats = {"checked":len(sites), "total":len(sites), "discovered":discovered,
+             "companies":sum(not r.get("name") for r in rows), "people":sum(bool(r.get("name")) for r in rows)}
+    summary = (f'{search_summary}. Checked {stats["checked"]} of {discovered} company sites. '
+               f'{stats["companies"]} companies and {stats["people"]} people met the criteria.')
+    return {"items": rows, "use_progress_pages": True, "summary": summary, "stats": stats}

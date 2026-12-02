@@ -33,6 +33,32 @@ class WorkspaceTests(unittest.TestCase):
     def accept(self,**kwargs):
         return self.call("review",id=self.stage(**kwargs),decision="accept")["lead_id"]
 
+    def test_review_runs_record_membership_and_preserve_earlier_findings(self):
+        self.call("stage", rows=[{"company":"Older example"}])
+        first = "0" * 32
+        second = "1" * 32
+        self.call("stage", rows=[{"company":"Shared example"}], run={"id":first,"kind":"research"})
+        result = self.call("stage", rows=[{"company":"Newest example"},{"company":"Shared example"}],
+                           run={"id":second,"kind":"research"})
+        self.assertEqual((result["count"],result["pending_count"]),(1,2))
+        self.workspace = Workspace(self.path)
+        state = self.call("state")
+        self.assertEqual([r["id"] for r in state["runs"]],[second,first])
+        entries = {r["company"]:r["runs"] for r in state["review"]}
+        self.assertEqual(entries["Older example"],{})
+        self.assertEqual(entries["Shared example"],{first:0,second:1})
+        self.assertEqual(entries["Newest example"],{second:0})
+        backup = self.call("backup")["backup"]
+        self.assertEqual(backup["version"],3)
+        self.call("restore",backup=backup)
+        self.assertEqual(self.call("state")["runs"],state["runs"])
+        backup["version"]=2
+        backup["tables"].pop("review_runs")
+        backup["tables"].pop("review_run_items")
+        self.call("restore",backup=backup)
+        self.assertFalse(self.call("state")["runs"])
+        self.assertEqual(len(self.call("state")["review"]),3)
+
     def test_evidence_and_shortlist_survive_restart_and_export(self):
         cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
         pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",

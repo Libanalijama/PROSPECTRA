@@ -39,6 +39,19 @@ def page_identity(value):
     return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), parsed.path or "/", parsed.query
 
 
+def run_json(command, env, timeout):
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=subprocess.DEVNULL, env=env, timeout=timeout, check=False)
+        output.seek(0)
+        raw = output.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise ReaderError("response exceeded the size limit")
+    if result.returncode:
+        return result.returncode, {}
+    return result.returncode, json.loads(raw)
+
+
 class FirecrawlReader:
     def __init__(self, binary):
         self.binary = binary
@@ -54,15 +67,8 @@ class FirecrawlReader:
             "--user-agent", user_agent, "--", url,
         ]
         try:
-            with tempfile.TemporaryFile() as output:
-                result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output,
-                                        stderr=subprocess.DEVNULL, env=env, timeout=13, check=False)
-                output.seek(0)
-                raw = output.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise ReaderError("response exceeded the size limit")
-            reply = json.loads(raw)
-            if result.returncode or reply.get("success") is not True:
+            code, reply = run_json(command, env, 13)
+            if code or reply.get("success") is not True:
                 raise ReaderError("page unavailable")
             page = reply["data"]
             meta = page["metadata"]

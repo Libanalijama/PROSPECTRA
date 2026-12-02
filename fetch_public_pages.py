@@ -22,7 +22,7 @@ from analyse_pilot import reg
 from firecrawl_reader import PASSES_PER_SITE
 
 AGENT = "PROSPECTRA/1.0"
-RELEVANT = re.compile(r"(?:^|[/_-])(?:contact|team|staff|people|agents|about|sales|partnerships?|press|commercial|commissioning)(?:[/_-]|$)", re.I)
+RELEVANT = re.compile(r"(?:^|[/_-])(?:contact|team|staff|people|agents|about|leadership|founders?|who-we-are|management|sales|partnerships?|press|commercial|commissioning)(?:[/_-]|$)", re.I)
 EXCLUDE = re.compile(r"privacy|cookie|jobs|career|terms|complaints|log.?in|sign.?in|/(?:news|blog|project|work|portfolio)/", re.I)
 BLOCKS = {"address","article","br","div","dd","dl","dt","footer","h1","h2","h3","h4","h5","header","li","main","p","section","tr","nav","textarea"}
 OMIT = {"script","style","template","noscript","svg"}
@@ -47,6 +47,7 @@ class BusinessPage(HTMLParser):
         self.in_form = False
         self.form_fields = []
         self.has_contact_form = False
+        self.site_name = ""
 
     def handle_starttag(self, tag, attrs):
         if tag in OMIT:
@@ -54,6 +55,8 @@ class BusinessPage(HTMLParser):
         if self.skip:
             return
         a = dict(attrs)
+        if tag == "meta" and a.get("property", "").casefold() == "og:site_name":
+            self.site_name = " ".join((a.get("content") or "").split())[:100]
         if tag in BLOCKS:
             self.chunks.append("\n")
         if tag == "a":
@@ -307,7 +310,7 @@ def failure_message(exc):
 def page_result(item, returned, chart, lines, status):
     return dict(item, url=returned, title=" ".join(lines[:5])[:120] or "Public company page",
                 retrieved_lines=len(lines), total_lines=len(lines), status=status,
-                profiles=chart.profiles, has_contact_form=chart.has_contact_form,
+                profiles=chart.profiles, has_contact_form=chart.has_contact_form, site_name=chart.site_name,
                 text="\n".join(f"L{i}: {line}" for i, line in enumerate(lines)))
 
 
@@ -365,6 +368,14 @@ def collect(orgs, max_pages, reader=None):
                         candidates.append(dest)
                 except ValueError:
                     continue
+            candidates = deque(sorted(candidates, key=page_priority))
+
+
+def page_priority(url):
+    path = urlsplit(url).path
+    if path == "/":
+        return 0
+    return 1 if re.search(r"contact|team|people|leadership|founder|staff|management",path,re.I) else 2
 
 
 def main():

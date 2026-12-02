@@ -130,16 +130,17 @@ def find_people(page,domains):
     # A labelled team roster may publish names and roles without personal routes.
     # Leave testimonial authors, credits, and arbitrary name-like headings out.
     path = urlsplit(page["url"]).path.casefold()
-    is_team = bool(re.search(r"/(?:team|our-team|staff|our-people|people)/?$", path))
-    for i, (_, line) in enumerate(rows[:-1]):
-        if re.fullmatch(r"(?:meet (?:our|the) team|our (?:team|people)|team members)", line, re.I):
+    is_team = bool(re.search(r"/(?:team|our-team|staff|our-people|people|leadership|management|founders?)(?:/|$)", path))
+    for i, (_, line) in enumerate(rows):
+        if re.fullmatch(r"(?:meet (?:our|the) (?:team|founders|leaders)|our (?:team|people|leadership|founders)|team members|leadership team|management team)", line, re.I):
             is_team = True
             continue
         if re.fullmatch(r"(?:clients|credits|testimonials|partners|contact|related|news|collaborators)", line, re.I):
             is_team = False
         if is_team:
-            name = possible_name(line)
-            title = rows[i+1][1]
+            parts = re.split(r"\s+[|·–—-]\s+|,\s+", line, maxsplit=1)
+            name = possible_name(parts[0])
+            title = parts[1] if len(parts)==2 else rows[i+1][1] if i+1<len(rows) else ""
             if (name and ROLE.search(title) and len(title) <= 72 and len(title.split()) <= 9
                     and not re.search(r"[@:.!?]", title)
                     and not re.search(r"\b(?:former|previous|past|client|guest|freelance|represent(?:ed|s))\b", title, re.I)):
@@ -170,6 +171,8 @@ def scan_site(payload, progress=None, include_observations=False):
         if progress:
             progress({"url":page["url"], "status":page["status"]})
     readable = [p for p in pages if p["retrieved_lines"]]
+    if payload.get("source") == "Firecrawl web search":
+        company = next((p["site_name"] for p in readable if p.get("site_name")), company)
     people = {}
     claims = {}
     for page in readable:

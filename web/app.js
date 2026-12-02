@@ -64,7 +64,8 @@ function dateLabel(value){
 }
 let view=Object.hasOwn(VIEWS,location.hash.slice(1))?location.hash.slice(1):"discover";
 let demo=sessionStorage.getItem("prospectra.mode")==="demo";
-let state={leads:[],review:[],history:[]};
+let state={leads:[],review:[],runs:[],history:[]};
+let reviewRun="latest", reviewContactFilter="all";
 let ready=false,mode="research",liveJob=null,jobBusy=false,epoch=0,toastTimer,registryConfigured=false,firecrawlAvailable=false;
 let importCSV="",restoreBackup=null,activeDrawer=null;
 let filters={},selected=new Set(),page=0;
@@ -89,12 +90,14 @@ function notice(message,error=false){
 }
 function navigate(dest){
   if(!Object.hasOwn(VIEWS,dest))return;
+  const changed=dest!==view;
   view=dest;page=0;selected.clear();
+  if(changed)window.scrollTo(0,0);
   if(location.hash.slice(1)!==dest)history.replaceState(null,"","#"+dest);
   render();
 }
 function syncShell(){
-  $("#primary-nav").innerHTML=["discover","review","finder","saved"].map(key=>`<button class="nav" data-view="${key}">${icon(key)}<span>${VIEWS[key]}</span>${key==="review"||key==="saved"?`<span class="count">${key==="review"?state.review.length:state.leads.filter(r=>r.saved).length}</span>`:""}</button>`).join("");
+  $("#primary-nav").innerHTML=["discover","review","finder","saved"].map(key=>`<button class="nav" data-view="${key}">${icon(key)}<span>${VIEWS[key]}</span>${key==="review"||key==="saved"?`<span class="count">${key==="review"?reviewRows().length:state.leads.filter(r=>r.saved).length}</span>`:""}</button>`).join("");
   document.querySelectorAll(".nav[data-view]").forEach(el=>{const active=view===el.dataset.view;el.classList.toggle("active",active);if(active)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");});
   $("#crumb").textContent=VIEWS[view];
   $("#workspace-name").textContent=demo?"Demo workspace":"Private workspace";
@@ -126,8 +129,10 @@ function discoverForm(){
     fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
       field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+field("Location","location",values.location,"e.g. United Kingdom")+
       field("Decision-maker role (optional)","role",values.role,"Inferred from your brief")+field("Buying signal (optional)","signals",values.signals,"e.g. Hiring a CRM specialist")+
-      field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true});
-    help="Check up to four companies per run. If you enter an industry or location, each must have supporting evidence.";submit="Research leads";
+      field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true})+
+      `<label class="field">Discovery source<select name="discovery">${option("web","Web search with Firecrawl",values.discovery||(firecrawlAvailable?"web":"local"))}${option("local","UK guide and directories",values.discovery||(firecrawlAvailable?"web":"local"))}</select></label>
+      <label class="field">Websites to check<select name="max_sites">${[10,20,40].map(n=>option(String(n),`Up to ${n}`,values.max_sites||"20")).join("")}</select></label>`;
+    help="Web search sends general market keywords to Firecrawl. Your brief and contact records stay on this Mac.";submit="Research leads";
   }else if(mode==="catalog"){
     fields=field("Industry or sector","sector",values.sector,"e.g. Film & TV")+field("Location","location",values.location,"e.g. Bristol")+field("Target role","role",values.role,"e.g. Producer")+field("Company keyword","query",values.query,"Company name");
     help="Search a small, curated guide to UK businesses by sector, location or team function.";submit="Find companies";
@@ -161,9 +166,9 @@ function jobPanel(){
   const j=liveJob;if(!j)return "";
   const pending=["running","queued"].includes(j.status),failed=j.status==="failed";
   const label=failed?"Research stopped":pending?(j.status==="queued"?"Research queued":"Research in progress"):"Research complete";
-  const count=j.count||0;
-  const detail=failed?(j.error||"The source could not be read."):(pending?"Checking the selected source…":(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
-  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${buyerProfile(j.plan)}${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed&&count?button("Open review queue","review","",{icon:"review"}):""}</div></article>`;
+  const count=j.pending_count??j.count??0;
+  const detail=failed?(j.error||"The source could not be read."):(pending?(j.stats?.total?`Checked ${j.stats.checked} of ${j.stats.total} company sites…`:"Checking the selected source…"):(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
+  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${buyerProfile(j.plan)}${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed?button("Open review queue","review-run","",{icon:"review",id:j.id}):""}</div></article>`;
 }
 function discoverView(){
   return heading("Discover companies","Find organisations and research the business contacts they publish.")+
@@ -192,9 +197,10 @@ function signalDetails(c){
 function evidence(route,selectable){
   const c=route.contact;
   const others=route.entries.slice(1);
-  const additional=others.length?`<details><summary>${others.length} more ${others.length===1?"observation":"observations"}</summary>${others.map(item=>`<div class="role-claim"><div class="meta">${escape([item.source_type,dateLabel(item.date)].filter(Boolean).join(" · "))}</div>${item.excerpt?`<p>${escape(item.excerpt)}</p>`:""}${safeLink(item.url,"View source")}${signalDetails(item)}</div>`).join("")}</details>`:"";
-  const clickable=["Professional profile","Business form"].includes(c.type)?safeLink(c.value,c.value):"";
-  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${c.excerpt?`<p>${escape(c.excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
+  const additional=others.length?`<details><summary>${others.length} more ${others.length===1?"observation":"observations"}</summary>${others.map(item=>`<div class="role-claim"><div class="meta">${escape([item.source_type,dateLabel(item.date)].filter(Boolean).join(" · "))}</div>${item.excerpt&&item.type!=="Business form"?`<p>${escape(item.excerpt)}</p>`:""}${safeLink(item.url,"View source")}${signalDetails(item)}</div>`).join("")}</details>`:"";
+  const clickable=c.type==="Business form"?safeLink(c.value,"Open enquiry form"):c.type==="Professional profile"?safeLink(c.value,"Open professional profile"):"";
+  const excerpt=c.type==="Business form"?"":c.excerpt;
+  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${excerpt?`<p>${escape(excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
 }
 function leadFields(r){
   return field("Company name","company",r.company,"Company",{required:true})+field("Official website","website",r.website,"example.co.uk")+
@@ -209,10 +215,61 @@ function fitCard(fit){
   const matches=(fit.matches||[]).map(m=>`<div class="role-claim"><strong>${escape(m.criterion)}</strong><div class="meta">${escape(m.text)}</div>${safeLink(m.url,"View evidence")}</div>`).join("");
   return `<div class="group"><div class="row-head"><h3>Lead fit</h3>${chip(fit.score+" / "+fit.possible+" fit points","green")}</div><p>${escape(fit.mode||"Research")} · Based on matched source evidence.</p>${matches}</div>`;
 }
+function reviewRows(){
+  const runs=state.runs||[];
+  const scope=reviewRun==="latest"?(runs[0]?.id||"earlier"):reviewRun;
+  const filtered=state.review.filter(r=>{
+    const belongs=scope==="all"||(scope==="earlier"?Object.keys(r.runs||{}).length===0:Object.hasOwn(r.runs||{},scope));
+    if(!belongs)return false;
+    if(reviewContactFilter==="named")return !!r.name;
+    if(reviewContactFilter==="direct")return contacts(r).some(c=>/inbox|email|phone/i.test(c.type));
+    return true;
+  });
+  return scope==="all"||scope==="earlier"?filtered:filtered.sort((a,b)=>a.runs[scope]-b.runs[scope]);
+}
+function runLabel(run){
+  const kind={research:"Lead research",scan:"Website scan",directory:"Directory",catalog:"UK source guide",registry:"UK register",import:"CSV import"};
+  const time=new Date(run.time);
+  return `${kind[run.kind]||"Research"} · ${time.toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}`;
+}
+function contactCells(routes, kind){
+  const cells=routes.map(g=>g.contact).filter(c=>kind==="email"?/inbox|email/i.test(c.type):/phone/i.test(c.type));
+  if(!cells.length)return '<span class="meta">—</span>';
+  return cells.map(c=>`<div class="route-cell"><strong>${escape(c.value)}</strong><span class="meta">${escape(c.type)}</span></div>`).join("");
+}
+function tableSources(r){
+  const entries=new Map();
+  for(const c of contacts(r)){
+    const url=c.url||(["Business form","Professional profile"].includes(c.type)?c.value:"");
+    if(!url)continue;
+    const kind=c.type==="Business form"?"Enquiry form":c.type==="Professional profile"?"Professional profile":/phone/i.test(c.type)?"Phone source":"Email source";
+    if(!entries.has(url))entries.set(url,new Set());
+    entries.get(url).add(kind);
+  }
+  if(!entries.size&&r.source_url)entries.set(r.source_url,new Set([r.name?"Role source":"Company source"]));
+  return [...entries].slice(0,4).map(([url,labels])=>`<div>${safeLink(url,labels.has("Email source")&&labels.has("Phone source")?"Email and phone source":[...labels].join(" / "))}</div>`).join("")||
+    '<span class="meta">No source link</span>';
+}
 function reviewView(){
-  const entries=state.review;
-  const rows=entries.map(r=>{const count=contactRoutes(contacts(r)).length;return `<article class="review-row">${tile(r.name?"person":"company")}<div class="grow"><h3>${escape(r.name||r.company)}</h3><div class="meta">${escape(describeLead(r))}</div><div class="meta">${escape(r.source||"Local source")} · ${r.held?"Restricted · ":""}${count} contact ${count===1?"route":"routes"}</div></div>${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit points","green"):""}${matchFlag(r.match)}${button("Review","inspect-review","",{id:r.id})}</article>`;}).join("");
-  return heading("Review queue","Check each source and choose which findings to add to your workspace.")+`<div class="section-head"><h2>Pending review</h2>${chip(String(entries.length))}</div><section class="panel">${rows||empty("review","Your queue is clear","New discoveries and CSV imports appear here for review.",button("Discover companies","discover","primary",{icon:"discover"}))}</section>`;
+  const entries=reviewRows(),runs=state.runs||[];
+  const hasEarlier=state.review.some(r=>Object.keys(r.runs||{}).length===0);
+  const group=runs.find(r=>r.id===(reviewRun==="latest"?runs[0]?.id:reviewRun));
+  const rows=entries.map(r=>{
+    const routes=contactRoutes(contacts(r));
+    return `<tr class="review-row"><td><h3>${escape(r.company)}</h3><p class="meta">${escape(r.location||r.sector||"")}</p></td>
+      <td>${r.name?`<strong>${escape(r.name)}</strong><p class="meta">${escape(r.role||"")}</p>`:'<span class="meta">Company-level result</span>'}</td>
+      <td>${contactCells(routes,"email")}</td><td>${contactCells(routes,"phone")}</td><td>${tableSources(r)}</td>
+      <td class="review-actions">${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit","green"):""}
+      ${button("Review","inspect-review","xs",{id:r.id})}</td></tr>`;
+  }).join("");
+  const controls=`<div class="review-controls"><label class="field">Search run<select id="review-run">${option("latest","Latest run",reviewRun)}
+    ${runs.map(r=>option(r.id,runLabel(r),reviewRun)).join("")}${hasEarlier?option("earlier","Earlier findings",reviewRun):""}
+    ${option("all","All pending findings",reviewRun)}</select></label><label class="field">Show<select id="review-contact-filter">
+    ${option("all","Companies and people",reviewContactFilter)}${option("named","Named people",reviewContactFilter)}${option("direct","Email or phone available",reviewContactFilter)}</select></label></div>`;
+  return heading("Review queue","See contact details and sources for each research run.")+
+    `<section class="panel">${controls}${group?.summary?`<p class="meta review-summary">${escape(group.summary)}</p>`:""}`+
+    (rows?`<div class="table-scroll"><table class="review-table"><thead><tr><th>Company</th><th>Person / role</th><th>Email</th><th>Phone</th><th>Sources</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>`:
+    empty("review","No pending results in this view",hasEarlier&&reviewRun==="latest"&&!runs.length?"Earlier findings are available in the search run menu.":"Choose another run or filter, or start a new search.",button("Discover companies","discover","primary",{icon:"discover"})))+"</section>";
 }
 function openReview(id){
   const r=rowById(state.review,id);if(!r)return;
@@ -295,7 +352,8 @@ function settingsView(){
     `<section class="panel">${row("database",demo?"Synthetic demo database":"Private database","This workspace stores leads and evidence in SQLite on this Mac. Backups and exports contain your selected data.",button("Back up workspace","backup","",{icon:"download"})+button("Restore backup","restore-file"))}
     ${row("upload","Import leads","Preview duplicates and ambiguous matches before sending CSV records to the review queue.",button("Import CSV","import","",{icon:"upload"})+button("Download CSV template","template"))}
     ${row("shield","Suppress a contact value","Remove a restricted email, number or profile from working records and block the same value on future imports and scans.",button("Suppress a value","suppress-form"))}
-    ${!demo?row("globe","Firecrawl Local",firecrawlAvailable?"Available on this Mac. Select it during a website scan to read more page content locally.":"Install Firecrawl Local to enable an additional local website reader.",safeLink("https://docs.firecrawl.dev/quickstarts/firecrawl-local","Firecrawl Local setup")):""}
+    ${!demo?row("globe","Firecrawl Local",firecrawlAvailable?"Available on this Mac. The CLI powers public web discovery and supplemental local page reads.":"Install Firecrawl Local to enable public web discovery and supplemental page reads.",safeLink("https://docs.firecrawl.dev/quickstarts/firecrawl-local","Firecrawl Local setup")):""}
+    ${!demo?row("search","Research model","Apple Intelligence plans each search when available. The run shows the planner used. Public web search runs through Firecrawl.",safeLink("https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel","Apple on-device model")):""}
     ${row("play","Synthetic demo","The sample directory and studio pages run offline in their own database.",button(demo?"Return to my workspace":"Open demo",demo?"leave-demo":"enter-demo"))}</section>`;
 }
 function render(){
@@ -322,6 +380,7 @@ async function watchJob(id,token){
       liveJob=j;updateJobPanel();
       if(!["queued","running"].includes(j.status)){
         sessionStorage.removeItem(jobKey());
+        reviewRun="latest";reviewContactFilter="all";
         await refresh();
         if(view!=="discover")notice(j.status==="complete"?(j.summary||"Research complete. Open the review queue."):j.error,j.status==="failed");
         return;
@@ -347,7 +406,7 @@ async function startJob(kind,params){
 async function switchWorkspace(target){
   if(demo===target)return;
   epoch++;demo=target;sessionStorage.setItem("prospectra.mode",demo?"demo":"private");
-  liveJob=null;jobBusy=false;ready=false;mode=target?"directory":"research";state={leads:[],review:[],history:[]};activeDrawer=null;
+  liveJob=null;jobBusy=false;ready=false;mode=target?"directory":"research";state={leads:[],review:[],runs:[],history:[]};activeDrawer=null;reviewRun="latest";reviewContactFilter="all";
   importCSV="";restoreBackup=null;filters={};searchScope="working";for(const k of Object.keys(searchParams))searchParams[k]={};
   $("#modal").close();navigate("discover");$("#view").innerHTML="<p>Opening your workspace…</p>";
   await refresh();
@@ -416,6 +475,7 @@ async function clickAction(el){
   if(el.dataset.mode){rememberForm();mode=el.dataset.mode;render();return;}
   if(el.dataset.scope){searchScope=el.dataset.scope;page=0;selected.clear();render();return;}
   if(!task)return;
+  if(task==="review-run"){reviewRun=id||"latest";reviewContactFilter="all";navigate("review");return;}
   if(task==="close"){$("#modal").close();return;}
   if(task==="animation-directory"){searchParams.directory={url:ANIMATION_DIRECTORY,location:"United Kingdom"};mode="directory";render();return;}
   if(task==="discover"||task==="review"||task==="finder"){navigate(task);return;}
@@ -446,10 +506,10 @@ async function clickAction(el){
       const result=await action("backup",{});download(`PROSPECTRA_${demo?"demo_":""}backup_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(result.backup,null,2),"application/json");return;
     }
     if(task==="import-confirm"){
-      const result=await action("import",{csv:importCSV});importCSV="";$("#modal").close();await refresh();navigate("review");notice(`${result.count} records staged for review.`);return;
+      const result=await action("import",{csv:importCSV});reviewRun=result.run_id||"latest";reviewContactFilter="all";importCSV="";$("#modal").close();await refresh();navigate("review");notice(`${result.count} records staged for review.`);return;
     }
     if(task==="restore-confirm"){
-      await action("restore",{backup:restoreBackup});restoreBackup=null;$("#modal").close();await refresh();navigate("review");notice("Workspace restored.");return;
+      await action("restore",{backup:restoreBackup});reviewRun="latest";reviewContactFilter="all";restoreBackup=null;$("#modal").close();await refresh();navigate("review");notice("Workspace restored.");return;
     }
   }finally{if(el.isConnected)el.disabled=false;}
 }
@@ -462,6 +522,10 @@ document.addEventListener("input",event=>{
 });
 document.addEventListener("change",async event=>{
   const el=event.target;
+  if(el.id==="review-run"||el.id==="review-contact-filter"){
+    if(el.id==="review-run")reviewRun=el.value;else reviewContactFilter=el.value;
+    render();document.getElementById(el.id)?.focus();return;
+  }
   if(el.dataset.filter){filters[el.dataset.filter]=el.value;page=0;selected.clear();renderTable();return;}
   if(el.dataset.selectId!==undefined){if(el.checked)selected.add(el.dataset.selectId);else selected.delete(el.dataset.selectId);renderTable();return;}
   if(el.id==="select-all"){selected=el.checked?new Set(visibleRows().filter(r=>r.usable).map(r=>String(r.id))):new Set();renderTable();return;}

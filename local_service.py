@@ -49,7 +49,7 @@ def dispatch(method, target, raw, actions, service_error, runtime=None, mode="lo
     if method == "GET":
         if path == "/api/status":
             from firecrawl_reader import executable
-            return json_response(200, {"live": True, "version": "1.0.1",
+            return json_response(200, {"live": True, "version": "1.1.0",
                 "workspace": mode, "firecrawl_available": executable() is not None, "registry_key_configured": bool(os.environ.get("PROSPECTRA_COMPANIES_HOUSE_KEY"))})
         if path == "/demo-source":
             from demo_sources import document

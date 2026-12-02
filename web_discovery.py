@@ -1,0 +1,79 @@
+"""Public company discovery through the Firecrawl Local CLI's web search."""
+import os
+import re
+import subprocess
+from urllib.parse import urlsplit
+
+from contact_data import safe_url
+from firecrawl_reader import ReaderError, executable, run_json
+
+# These pages can supply search results but cannot establish an official company identity.
+NON_COMPANY = {
+    "linkedin.com", "facebook.com", "instagram.com", "youtube.com", "reddit.com", "x.com", "twitter.com",
+    "clutch.co", "sortlist.com", "designrush.com", "goodfirms.co", "themanifest.com", "semrush.com",
+    "google.com", "bing.com", "yell.com", "yelp.com", "trustpilot.com", "medium.com", "wikipedia.org",
+    "glassdoor.com", "indeed.com", "creativepool.com", "companieshouse.gov.uk", "company-information.service.gov.uk",
+    "agencyspotter.com", "upcity.com", "hubspot.com", "mailchimp.com", "gohighlevel.com", "highlevel.com",
+    "fiverr.com", "upwork.com", "firecrawl.dev",
+}
+LISTING_TITLE = re.compile(r"\b(?:best|top|list of|directory of|companies reviewed|agencies reviewed)\b", re.I)
+
+
+class DiscoveryError(ValueError):
+    pass
+
+
+def public_words(value):
+    return " ".join(re.findall(r"[\w-]+", value, flags=re.UNICODE)[:12])
+
+
+def company_title(title, host):
+    """A search title is a hint. The official page can supply a better name."""
+    parts = [p.strip() for p in re.split(r"\s+[|–—-]\s+", title) if p.strip()]
+    brand = host.removeprefix("www.").split(".")[0].replace("-", "")
+    match = next((p for p in parts if brand in re.sub(r"[^a-z0-9]", "", p.casefold()) and len(p) < 70), "")
+    return match or host.removeprefix("www.")
+
+
+def search_companies(query, limit):
+    binary = executable()
+    if not binary:
+        raise DiscoveryError("Install Firecrawl Local to search the web.")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "SSL_CERT_FILE") if k in os.environ}
+    env.update(FIRECRAWL_CLOUD="search", FIRECRAWL_API_URL="https://api.firecrawl.dev",
+               FIRECRAWL_CLI_CREDENTIALS=os.devnull)
+    try:
+        code, result = run_json([str(binary), "search", "--limit", str(min(limit, 20)), "--", query], env, 25)
+        if code or result.get("success") is not True:
+            raise DiscoveryError("Firecrawl search unavailable. The keyless service may have reached its limit.")
+        hits = result["data"]["web"]
+        if not isinstance(hits, list):
+            raise ValueError
+    except subprocess.TimeoutExpired:
+        raise DiscoveryError("Firecrawl web search timed out.") from None
+    except DiscoveryError:
+        raise
+    except (ReaderError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise DiscoveryError("Firecrawl web search returned an unreadable response.") from None
+
+    items = []
+    for hit in hits[:limit]:
+        if not isinstance(hit, dict) or not isinstance(hit.get("url"), str):
+            continue
+        url = safe_url(hit["url"])
+        if not url:
+            continue
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        title = str(hit.get("title") or "")[:240]
+        # Company lists, app vendors and social profiles are not official business sites.
+        if (any(host == skip or host.endswith("." + skip) for skip in NON_COMPANY)
+                or LISTING_TITLE.search(title) or re.search(r"/(?:blogs?|news|resources|insights|guides?)/", parsed.path, re.I)
+                or re.search(r"\.[a-z0-9]{2,6}$", parsed.path, re.I)):
+            continue
+        items.append({
+            "company": company_title(title, host), "website": f"{parsed.scheme}://{host}/",
+            "location": "", "sector": "", "registry_number": "", "source": "Firecrawl web search",
+            "source_url": url, "search_hint": title,
+        })
+    return items

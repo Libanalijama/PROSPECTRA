@@ -29,7 +29,7 @@ mkdir -p "$bundle/Contents/MacOS" "$resources/service/web" "$stage/Prospectra.ic
 cp "$project/mac/Info.plist" "$bundle/Contents/Info.plist"
 cp -R "$project/mac/runtime-notices" "$resources/Runtime notices"
 # Copy only shipping service code, web assets, and the standard library.
-for name in app.py local_service.py jobs.py workspace.py contact_data.py demo_sources.py source_guide.py firecrawl_reader.py research_agent.py fetch_public_pages.py analyse_pilot.py; do
+for name in app.py local_service.py jobs.py workspace.py contact_data.py demo_sources.py source_guide.py firecrawl_reader.py research_agent.py web_discovery.py fetch_public_pages.py analyse_pilot.py; do
   cp "$project/$name" "$resources/service/"
 done
 cp "$project"/web/{index.html,app.js,style.css} "$resources/service/web/"

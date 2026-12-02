@@ -52,7 +52,10 @@ class ResearchJobs:
             with self.lock:
                 if "plan" in page:
                     job["plan"] = page["plan"]
-                job["pages"].append({"url": page.get("url", ""), "status": page.get("status", "")})
+                if "stats" in page:
+                    job["stats"] = page["stats"]
+                if page.get("status"):
+                    job["pages"].append({"url": page.get("url", ""), "status": page["status"]})
 
         def run():
             with self.lock:
@@ -68,21 +71,28 @@ class ResearchJobs:
                     result = action(payload)
                     rows = result["items"]
                 pages = self.get(workspace, job_id)["pages"] if result.get("use_progress_pages") else result.get("pages", [])
-                staged = store.call("stage", {"rows": rows}) if rows else {"count": 0}
+                staged = store.call("stage", {"rows": rows, "run": {"id": job_id, "kind": kind,
+                                                                "summary": result.get("summary", "")}})
                 count = staged["count"]
+                pending_count = staged["pending_count"]
                 summary = f"{count} new review item{'s' if count != 1 else ''}."
-                if rows and not count:
-                    summary = "Findings already reviewed or queued."
+                if pending_count and pending_count!=count:
+                    summary = f"{pending_count} pending review items from this run. {count} new."
+                elif rows and not count:
+                    summary = "Findings already reviewed."
                 elif not rows:
                     summary = result.get("summary") or "No matching findings. Inspect the source or try another search."
-                store.call("history", {"kind": kind, "summary": summary, "pages": pages})
+                if result.get("summary") and rows:
+                    summary = f'{result["summary"]} {summary}'
+                store.call("history", {"kind": kind, "summary": summary, "pages": pages[-350:]})
                 with self.lock:
-                    job.update(status="complete", count=count, pages=pages, summary=summary)
+                    job.update(status="complete", count=count, pending_count=pending_count, pages=pages, summary=summary,
+                               stats=result.get("stats"))
             except Exception as exc:
                 # Do not put credential-bearing request objects or private contacts in logs.
                 error = str(exc) if isinstance(exc, ValueError) or hasattr(exc, "status") else "The local research job could not finish."
                 try:
-                    store.call("history", {"kind": kind, "summary": error, "pages": self.get(workspace, job_id)["pages"]})
+                    store.call("history", {"kind": kind, "summary": error, "pages": self.get(workspace, job_id)["pages"][-350:]})
                 except Exception:
                     pass
                 finally:
