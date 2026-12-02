@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from contact_data import (
     COMPANY_CHANNELS, META, as_dict, as_list, clean, csv_rows, digest, domain, export_csv, export_project_csv,
-    key, normalize, normalize_fit, norm_value, restricted, safe_url,
+    key, misattributed_person, normalize, normalize_fit, norm_value, outreach_contacts, outreach_rows, restricted, safe_url,
 )
 from jobs import research_project_title
 
@@ -246,9 +246,15 @@ class Workspace:
             memberships={}
             for member in db.execute("SELECT run_id,review_id,position FROM review_run_items"):
                 memberships.setdefault(member["review_id"], {})[member["run_id"]] = member["position"]
-            for entry in db.execute("SELECT id,data FROM review_queue WHERE decision='pending' ORDER BY rowid"):
-                row=normalize(json.loads(entry["data"]),suppressed)
-                review.append(dict(row,id=entry["id"],runs=memberships.get(entry["id"],{}),**matcher.resolve(row)))
+            excluded={}
+            for entry in db.execute("SELECT id,data,decision FROM review_queue WHERE decision<>'rejected' ORDER BY rowid"):
+                raw=json.loads(entry["data"])
+                if misattributed_person(raw):
+                    excluded[entry["id"]]=entry["decision"]
+                elif entry["decision"]=="pending":
+                    row=normalize(raw,suppressed)
+                    review.append(dict(row,id=entry["id"],runs=memberships.get(entry["id"],{}),
+                                       outreach=outreach_contacts(row),**matcher.resolve(row)))
             runs=dic(db.execute("""
                 SELECT r.*, COUNT(q.id) AS count,
                        COUNT(CASE WHEN q.decision='pending' THEN 1 END) AS pending
@@ -258,12 +264,28 @@ class Workspace:
             """))
             earlier=db.execute("""SELECT COUNT(*) FROM review_queue q WHERE decision<>'rejected'
                 AND NOT EXISTS (SELECT 1 FROM review_run_items i WHERE i.review_id=q.id)""").fetchone()[0]
+            by_run={run["id"]:run for run in runs}
+            for review_id,decision in excluded.items():
+                run_ids=memberships.get(review_id,{})
+                if not run_ids:
+                    earlier-=1
+                for run_id in run_ids:
+                    run=by_run[run_id]
+                    run["count"]-=1
+                    if decision=="pending":
+                        run["pending"]-=1
             if earlier:
                 runs.append(dict(id="earlier", kind="earlier", time="", title="Earlier findings", summary="", count=earlier))
             return dict(leads=leads,review=review,runs=runs,history=self.history(db))
         if action in {"project","project-export"}:
             rows=self.project_rows(db,p.get("id"))
-            return {"count":len(rows),"csv":export_project_csv(rows)} if action=="project-export" else {"rows":rows}
+            if action=="project":
+                return {"rows":rows}
+            scope=p.get("scope","outreach")
+            if scope not in {"outreach","research"}:
+                raise ValueError("Choose outreach or research results.")
+            selected=outreach_rows(rows) if scope=="outreach" else rows
+            return {"count":len(selected),"csv":export_project_csv(selected)}
         if action=="project-rename":
             title=" ".join(clean(p.get("title"),100).split())
             if not title:
@@ -296,7 +318,7 @@ class Workspace:
             return self.edit(db,p)
         if action=="export":
             ids=set(as_list(p.get("ids"),10000))
-            rows=[r for r in self.leads(db) if r["id"] in ids and r["usable"]]
+            rows=[r for r in self.leads(db) if r["id"] in ids and r["usable"] and not misattributed_person(r)]
             return {"count":len(rows),"csv":export_csv(rows)}
         if action=="suppress":
             value=clean(p.get("value"),2000)
@@ -393,10 +415,13 @@ class Workspace:
         rows=[]
         for entry in entries:
             row=normalize(json.loads(entry["data"]),marks)
+            if misattributed_person(row):
+                continue
             if entry["decision"]=="accepted":
                 retained=saved.get(entry["lead_id"],{}).get("contacts",[])
                 row["contacts"]=[contact for contact in row["contacts"] if contact in retained]
-            rows.append(dict(row,id=entry["id"],decision=entry["decision"],lead_id=entry["lead_id"]))
+            rows.append(dict(row,id=entry["id"],decision=entry["decision"],lead_id=entry["lead_id"],
+                             outreach=outreach_contacts(row)))
         return rows
 
     def preview(self,db,rows):
@@ -560,6 +585,8 @@ class Workspace:
             if "contacts" in edits and "profile" not in edits:raw["profile"]=""
             if "role" in edits and edits["role"]!=json.loads(entry["data"])["role"]:raw["role_source_url"]=""
             r=normalize(raw,self.marks(db))
+            if misattributed_person(r):
+                raise ValueError("This role points to a different employer or a former position. Check the employer and role evidence.")
             leads=self.leads(db)
             match=Matches(leads).resolve(r)
             resolution=p.get("resolution")

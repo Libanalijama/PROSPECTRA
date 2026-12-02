@@ -7,7 +7,6 @@ const ANIMATION_DIRECTORY = "https://animstudios.org/";
 const DEMO_DIRECTORY = "https://directory.prospectra.example/members";
 const PAGE_SIZE = 30;
 const CHANNELS = ["Company inbox","Department inbox","Company phone","Named work email","Direct business phone","Unconfirmed business email","Unconfirmed phone","Business form","Professional profile"];
-const OUTREACH_CHANNELS = new Set(["Company inbox","Department inbox","Company phone","Named work email","Direct business phone"]);
 const ICONS = {
   discover:'<circle cx="12" cy="12" r="9"/><path d="m16.4 7.6-2.8 6-6 2.8 2.8-6z"/>',
   review:'<path d="m3 13 3-7h12l3 7v5H3z"/><path d="M3 13h5l1.5 2h5L16 13h5"/>',
@@ -136,14 +135,15 @@ function readerControl(value){
   return `<label class="field">Website reader<select name="reader">${option("firecrawl","Built-in + Firecrawl Local",value||"firecrawl")}${option("builtin","Built-in reader",value||"firecrawl")}</select></label>`;
 }
 function discoverForm(){
-  const values=searchParams[mode];let fields="",help="",submit="",extras="";
+  const values=searchParams[mode];let fields="",help="",submit="",extras="",advanced="";
   if(mode==="research"){
     fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
-      field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+field("Location","location",values.location,"e.g. United Kingdom")+
+      field("Location (optional)","location",values.location,"e.g. United Kingdom");
+    advanced=field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+
       field("Decision-maker role (optional)","role",values.role,"Inferred from your brief")+field("Buying signal (optional)","signals",values.signals,"e.g. Hiring a CRM specialist")+
       field("Project name (optional)","title",values.title,"e.g. UK CRM agencies",{wide:true})+
       field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true})+
-      `<label class="field">Discovery source<select name="discovery">${option("web","Web search with Firecrawl",values.discovery||(firecrawlAvailable?"web":"local"))}${option("local","UK guide and directories",values.discovery||(firecrawlAvailable?"web":"local"))}</select></label>
+      `<label class="field">Discovery source<select name="discovery">${option("web","Web search with Firecrawl",values.discovery||"web")}${option("local","UK guide and directories",values.discovery||"web")}</select></label>
       <label class="field">Websites to check<select name="max_sites">${[10,20,40].map(n=>option(String(n),`Up to ${n}`,values.max_sites||"20")).join("")}</select></label>`+
       (codexAvailable?`<label class="field wide">Research planner<select name="planner" aria-describedby="planner-privacy">${option("local","On this Mac",values.planner||"local")}${option("codex","Codex CLI via ChatGPT",values.planner||"local")}</select><span id="planner-privacy" class="meta">Choosing Codex sends your brief and criteria to OpenAI. Your saved lead records and contact evidence stay on this Mac.</span></label>`:"");
     help="Web search sends general market keywords to Firecrawl.";submit="Research leads";
@@ -167,7 +167,7 @@ function discoverForm(){
     fields=field("Company keyword","query",values.query,"e.g. Production")+field("Registered location","location",values.location,"e.g. London")+`<label class="field">Industry<select name="sector">${option("","Any industry",values.sector)}${["Film & TV","Podcast & audio","Advertising","Software","Talent & management"].map(s=>option(s,s,values.sector)).join("")}</select></label>`+field(registryConfigured?"Override configured key (optional)":"Companies House REST API key","key","","Enter API key",{type:"password",secret:true,required:!registryConfigured});
     help="Find active UK legal entities. Confirm an official website to research their contacts.";submit="Search register";
   }
-  return `<form id="discover-form" class="pad"><div class="form-grid">${fields}</div>${extras?`<div class="form-help">${extras}</div>`:""}<div class="form-foot"><p>${escape(help)}</p><button type="submit" class="btn primary" ${busy()?"disabled":""}>${escape(submit)} ${icon("arrow")}</button></div></form>`;
+  return `<form id="discover-form" class="pad"><div class="form-grid">${fields}</div>${advanced?`<details class="form-help"><summary>Search options</summary><div class="form-grid form-help">${advanced}</div></details>`:""}${extras?`<div class="form-help">${extras}</div>`:""}<div class="form-foot"><p>${escape(help)}</p><button type="submit" class="btn primary" ${busy()?"disabled":""}>${escape(submit)} ${icon("arrow")}</button></div></form>`;
 }
 function buyerProfile(plan){
   if(!plan)return "";
@@ -234,7 +234,7 @@ function fitCard(fit){
   return `<div class="group"><div class="row-head"><h3>Lead fit</h3>${chip(fit.score+" / "+fit.possible+" fit points","green")}</div><p>${escape(fit.mode||"Research")} · Based on matched source evidence.</p>${matches}</div>`;
 }
 function outreachContact(r){
-  return contacts(r).some(c=>OUTREACH_CHANNELS.has(c.type)&&c.url&&/published|source.attributed/i.test(c.status));
+  return Boolean(r.outreach?.length);
 }
 function runLabel(run){
   const kind={research:"Lead research",scan:"Website scan",directory:"Directory",catalog:"UK source guide",registry:"UK register",import:"CSV import"};
@@ -280,15 +280,19 @@ function contactCells(routes, kind){
   if(!cells.length)return '<span class="meta">—</span>';
   return cells.map(route=>`<div class="route-cell"><strong>${escape(route.contact.value)}</strong><span class="meta">${escape(officeLabels(route)||route.contact.type)}</span></div>`).join("");
 }
-function tableSources(r){
+function tableSources(r,entriesToShow=contacts(r)){
   const entries=new Map();
-  const evidence=[...contacts(r)].sort((a,b)=>Number(!!b.office)-Number(!!a.office));
+  const evidence=[...entriesToShow].sort((a,b)=>Number(!!b.office)-Number(!!a.office));
   for(const c of evidence){
     const url=c.url||(["Business form","Professional profile"].includes(c.type)?c.value:"");
     if(!url)continue;
     const kind=c.type==="Business form"?"Enquiry form":c.type==="Professional profile"?"Professional profile":/phone/i.test(c.type)?"Phone source":"Email source";
     if(!entries.has(url))entries.set(url,new Set());
     entries.get(url).add(kind);
+  }
+  if(r.name&&r.role_source_url){
+    if(!entries.has(r.role_source_url))entries.set(r.role_source_url,new Set());
+    entries.get(r.role_source_url).add("Role source");
   }
   if(!entries.size&&r.source_url)entries.set(r.source_url,new Set([r.name?"Role source":"Company source"]));
   return [...entries].slice(0,4).map(([url,labels])=>`<div>${safeLink(url,labels.has("Email source")&&labels.has("Phone source")?"Email and phone source":[...labels].join(" / "))}</div>`).join("")||
@@ -299,28 +303,32 @@ function reviewView(){
   if(!group)return projectList();
   const scoped=projectRows||[];
   const fallbackCount=scoped.filter(r=>!outreachContact(r)).length;
-  const filter=reviewContactFilter||(group.kind==="research"&&fallbackCount<scoped.length?"direct":"all");
+  const readyCount=scoped.length-fallbackCount;
+  const filter=reviewContactFilter||(["research","scan"].includes(group.kind)?"direct":"all");
   const entries=scoped.filter(r=>filter==="all"||(filter==="named"?!!r.name:
     filter==="direct"?outreachContact(r):!outreachContact(r)));
   const rows=entries.map(r=>{
-    const routes=contactRoutes(contacts(r));
+    const channels=filter==="direct"?r.outreach:contacts(r);
+    const routes=contactRoutes(channels);
     return `<tr class="review-row"><td><h3>${escape(r.company)}</h3><p class="meta">${escape(r.location||r.sector||"")}</p></td>
-      <td>${r.name?`<strong>${escape(r.name)}</strong><p class="meta">${escape(r.role||"")}</p>`:'<span class="meta">Company-level result</span>'}</td>
-      <td>${contactCells(routes,"email")}</td><td>${contactCells(routes,"phone")}</td><td>${tableSources(r)}</td>
+      <td>${r.name?`<strong>${escape(r.name)}</strong><p class="meta">${escape(r.role||"")}</p>`:'<span class="meta">Company contact</span>'}</td>
+      <td>${contactCells(routes,"email")}</td><td>${contactCells(routes,"phone")}</td><td>${tableSources(r,channels)}</td>
       <td class="review-actions">${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit","green"):""}
       ${r.decision==="accepted"?button("Open lead","open","xs",{id:r.lead_id}):button("Review","inspect-review","xs",{id:r.id})}</td></tr>`;
   }).join("");
   const controls=`<div class="review-controls"><label class="field">Show<select id="review-contact-filter">
-    ${option("direct","Published email or phone",filter)}${option("other",`Other findings (${fallbackCount})`,filter)}
-    ${option("all","Companies and people",filter)}${option("named","Named people",filter)}</select></label></div>`;
+    ${option("direct",`Outreach leads (${readyCount})`,filter)}${option("other",`Research only (${fallbackCount})`,filter)}
+    ${option("all","All findings",filter)}${option("named","Named people",filter)}</select></label>
+    ${filter!=="direct"&&scoped.length?button("Download all findings CSV","project-research-export","",{id:group.id,icon:"download"}):""}</div>`;
   const actions=(group.id==="earlier"?"":button("Rename","rename-project","",{id:group.id,icon:"edit"}))+
-    button("Download CSV","project-export","primary",{id:group.id,icon:"download",disabled:!group.count});
+    button("Download outreach CSV","project-export","primary",{id:group.id,icon:"download",disabled:!readyCount});
+  const summary=group.kind==="research"?(group.summary.match(/^.*?Checked \d+ of \d+ company sites\./)?.[0]||""):group.summary;
   return `<div class="project-back">${button("All projects","projects","bare")}</div>`+
     heading(projectTitle(group),group.title?runLabel(group):"",actions)+
-    `<section class="panel" id="project-body">${projectRows===null?'<p class="pad" role="status">Opening project…</p>':controls}${group.summary?`<p class="meta review-summary">${escape(group.summary)}</p>`:""}`+
+    `<section class="panel" id="project-body">${projectRows===null?'<p class="pad" role="status">Opening project…</p>':controls}${summary?`<p class="meta review-summary">${escape(summary)}</p>`:""}`+
     (rows?`<div class="table-scroll"><table class="review-table"><thead><tr><th>Company</th><th>Person / role</th><th>Email</th><th>Phone</th><th>Sources</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>`:
-    projectRows===null?"":empty("review",scoped.length?"No results in this view":"No results in this project",
-      filter==="direct"&&fallbackCount?"Choose Other findings to see profiles, enquiries or company records from this search.":scoped.length?"Choose another contact view.":""))+"</section>";
+    projectRows===null?"":empty("review",filter==="direct"&&fallbackCount?"No outreach leads in this search":scoped.length?"No results in this view":"No results in this project",
+      filter==="direct"&&fallbackCount?"Open Research only to see the findings and their sources.":scoped.length?"Choose another contact view.":""))+"</section>";
 }
 function openReview(id){
   const r=rowById(state.review,id);if(!r)return;
@@ -516,13 +524,13 @@ async function exportLeads(){
   if(!result.count)throw Error("The selected leads have no exportable channels. Refresh your workspace.");
   download(demo?"PROSPECTRA_demo_shortlist.csv":`PROSPECTRA_${view==="saved"?"shortlist":"leads"}.csv`,result.csv,"text/csv;charset=utf-8");
 }
-async function exportProject(id){
+async function exportProject(id,scope="outreach"){
   const run=state.runs.find(project=>project.id===id);
   if(!run)return;
-  const result=await action("project-export",{id});
-  if(!result.count)throw Error("This project has no results to download.");
+  const result=await action("project-export",{id,scope});
+  if(!result.count)throw Error("This project has no results to download in this export.");
   const filename=projectTitle(run).replace(/[^\p{L}\p{N}]+/gu,"-").replace(/^-|-$/g,"").slice(0,72)||"search";
-  download(`PROSPECTRA_${filename}_${run.id.slice(0,8)}.csv`,result.csv,"text/csv;charset=utf-8");
+  download(`PROSPECTRA_${filename}_${scope}_${run.id.slice(0,8)}.csv`,result.csv,"text/csv;charset=utf-8");
 }
 function renameProject(id){
   const run=state.runs.find(project=>project.id===id);
@@ -585,6 +593,7 @@ async function clickAction(el){
     if(task==="bookmark"){await bookmark(id);return;}
     if(task==="export"){await exportLeads();return;}
     if(task==="project-export"){await exportProject(id);return;}
+    if(task==="project-research-export"){await exportProject(id,"research");return;}
     if(task==="retry"){await init();return;}
     if(task==="reject"){
       await action("review",{id:rowById(state.review,id)?.id,decision:"reject"});$("#modal").close();await refresh();notice("Finding rejected.");return;

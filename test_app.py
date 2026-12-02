@@ -90,6 +90,22 @@ class ProspectraTests(unittest.TestCase):
         self.assertIn("Nottingham NG1 1AA",phones["+441632960041"]["excerpt"])
         self.assertEqual(phones["+441632960041"]["url"],published["url"])
 
+    def test_testimonials_do_not_create_staff_even_on_a_page_with_a_team(self):
+        published=page("""
+        <h2>Meet Our Leadership Team</h2><p>Jamie Example, Founder</p>
+        <h2>What are our clients saying?</h2><p>Our experience was excellent.</p>
+        <h3>Alex Mercer</h3><p>CEO at Different Company</p>
+        <a href="mailto:alex.mercer@example-studios.example">Email</a>
+        <p>Jordan Arden, Producer</p>
+        <a href="mailto:jordan.arden@example-studios.example">Email</a>
+        <h2>Contact us</h2><p>For enquiries: hello@example-studios.example</p>
+        ""","https://example-studios.example/")
+        with patch.object(app,"fetch",return_value=[published]):
+            _, data=invoke("/api/scan", {"site":"example-studios.example","company":"Example Studios"})
+        self.assertEqual([(p["name"],p["role"]) for p in data["people"]],[("Jamie Example","Founder")])
+        self.assertFalse(data["people"][0]["contacts"])
+        self.assertEqual([c["type"] for c in data["company_contacts"]],["Company inbox"])
+
     def test_registry_uses_key_and_preserves_company_number(self):
         response=io.BytesIO(json.dumps({"items":[{"company_number":"01234567","company_name":"Example Pictures Ltd",
             "registered_office_address":{"locality":"London"}}]}).encode())

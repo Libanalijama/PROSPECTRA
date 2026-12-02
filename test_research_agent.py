@@ -128,6 +128,23 @@ class ResearchAgentTest(unittest.TestCase):
         answer=qualify_company(item,result,plan,{"site":OTHER})
         self.assertEqual(answer[0]["source_url"],evidence)
 
+    @patch("research_agent.generate_terms", return_value={})
+    def test_location_needs_company_evidence_and_explicit_industry_guides_search(self, _):
+        item=dict(ITEM,source="Firecrawl web search",website=OTHER,source_url=OTHER,sector="",location="")
+        plan=plan_for({"product":"GoHighLevel alternative with sales funnels", "location":"UK",
+                       "industry":"Estate agents"})
+        self.assertTrue(all("estate agents" in q and q.endswith("UK") for q in discovery_queries(plan)))
+        result={"company":item["company"],"company_contacts":[],"people":[],"observations":[
+            {"url":OTHER,"text":"We are estate agents and run CRM automation for leads."},
+            {"url":OTHER,"text":"Some of our clients live in London."},
+        ]}
+        self.assertEqual(qualify_company(item,result,plan,{"site":OTHER}),[])
+        result["observations"].append({"url":OTHER+"contact/", "text":"12 End Street, EC1A 1BB", "address":True})
+        row=qualify_company(item,result,plan,{"site":OTHER})[0]
+        self.assertEqual(row["location"],"United Kingdom")
+        location=next(m for m in row["research_fit"]["matches"] if m["criterion"]=="Location")
+        self.assertEqual(location["url"],OTHER+"contact/")
+
 
 if __name__ == "__main__":
     unittest.main()

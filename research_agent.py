@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from analyse_pilot import EMAIL, PHONE
-from contact_data import clean, safe_url
+from contact_data import clean, outreach_contacts, person_source, safe_url
 from jobs import research_project_title, scan_rows
 from source_guide import ANIMATION_DIRECTORY
 from web_discovery import DiscoveryError, editorial_page, public_words, search_companies
@@ -38,6 +38,10 @@ SELF_DESCRIPTION = re.compile(
     r"we re|our (?:services|specialism|expertise|team is)|about us|services include)\b"
 )
 COUNTRY_UK = ("united kingdom", "uk", "england", "scotland", "wales", "northern ireland")
+UK_POSTCODE = re.compile(r"\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2})\b",re.I)
+COMPANY_LOCATION = re.compile(r"\b(?:\bbased in\b|headquartered in|our (?:offices?|locations?) (?:in|at)|"
+                              r"registered office|(?:agency|studio|consultancy) based in)\b|"
+                              r"\b(?:office|headquarters)\s*[:·]",re.I)
 PLAN_FIELDS = ("industries", "roles", "workflows", "signals")
 
 
@@ -167,6 +171,7 @@ def plan_for(payload):
         "industry": industry, "location": location, "require_industry": bool(industry),
         "role": role, "workflow": workflows, "require_workflow": is_marketing_platform, "signal": signal,
         "mode": mode, "planner_notice": planner_notice, "title_focus": " & ".join(focus),
+        "requested_industry": requested_industry,
         "search_industries": terms("", planned.get("industries")) if not requested_industry else [],
         "search_workflows": terms("", planned.get("workflows")),
     }
@@ -210,7 +215,8 @@ def candidate_score(item, plan):
 
 def fit_for(item, result, plan, person=None):
     directory = {"url": item["source_url"], "text": " · ".join(filter(None, [item["sector"], item["location"]]))}
-    observations = [source for source in result.get("observations", []) if not editorial_page(source["url"])]
+    observations = [source for source in result.get("observations", [])
+                    if not editorial_page(source["url"]) and person_source(source["url"])]
     stated_industry = dict(directory, text=item["sector"])
     industry_basis = [stated_industry]
     industry_basis.extend(source for source in observations if (
@@ -218,9 +224,12 @@ def fit_for(item, result, plan, person=None):
         or (item["source"] == "Firecrawl web search" and len(source["text"]) < 100
             and match(source["text"], ("agency", "studio", "consultancy", "services", "consultants")))
     ))
-    location_basis = [directory, *observations]
+    location_basis = [dict(directory,text=item["location"])]
+    location_basis.extend(source for source in observations if source.get("address")
+                          or UK_POSTCODE.search(source["text"]) or COMPANY_LOCATION.search(source["text"]))
     location_terms = plan["location"]
-    if location_terms == list(COUNTRY_UK):
+    uk_wide = location_terms == list(COUNTRY_UK)
+    if uk_wide:
         location_terms = [*location_terms, *UK_CITIES]
     role_basis = []
     if person:
@@ -250,6 +259,8 @@ def fit_for(item, result, plan, person=None):
             query = (match(source["text"], terms_to_check, require_affirmative=(key in {"signal", "workflow"}),
                            describing_company=(key == "industry" and item["source"] == "Firecrawl web search"))
                      if source["url"] else "")
+            if key=="location" and uk_wide and not query and UK_POSTCODE.search(source["text"]):
+                query = "united kingdom"
             if query:
                 matches.append({"criterion": label, "term": query, "text": observed_text(source["text"]), "url": source["url"]})
                 score += weight
@@ -272,7 +283,11 @@ def candidate_sites(items):
 def discovery_queries(plan):
     industries = plan["industry"][:3]
     geography = "UK" if plan["location"] == list(COUNTRY_UK) else " ".join(plan["location"][:1])
-    if plan["require_workflow"]:
+    specified = plan.get("requested_industry", [])
+    if specified:
+        topics = specified[:3]
+        topics.extend(" ".join((specified[0], qualifier)) for qualifier in plan["workflow"][:3-len(topics)])
+    elif plan["require_workflow"]:
         topics = ["digital marketing agency CRM automation", "email marketing agency CRM"]
         proposed = [*plan.get("search_industries", [])[:1], *plan.get("search_workflows", [])[:1]]
         topics.append(" ".join(proposed) if len(proposed) == 2 else "marketing agency sales funnels lead generation")
@@ -340,11 +355,15 @@ def qualify_company(item, result, plan, request):
     if item["source"] == "Firecrawl web search":
         company["sector"] = next((m["term"].capitalize() for m in company_fit["matches"] if m["criterion"]=="Industry"),"")
         company["source_url"] = next((m["url"] for m in company_fit["matches"] if m["criterion"] == "Industry"), item["website"])
+        city = next((m["term"] for m in company_fit["matches"] if m["criterion"]=="Location"),"")
+        if city and not company["location"]:
+            company["location"] = "United Kingdom" if city in COUNTRY_UK[:2] else city.title()
     people = {p["name"]: p for p in result["people"]}
     named = [r for r in collected if r.get("name")]
     for row in named:
         row["research_fit"] = fit_for(item, result, plan, people[row["name"]])
         row["sector"] = company["sector"]
+        row["location"] = company["location"]
     if plan["role"]:
         named = [r for r in named if any(m["criterion"] == "Buyer role" for m in r["research_fit"]["matches"])]
     named.sort(key=lambda r: (bool(r["contacts"]), r["research_fit"]["score"]), reverse=True)
@@ -383,16 +402,12 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
         for n, task in enumerate(as_completed(completed), start=1):
             rows.extend(task.result())
             progress({"stats": {"checked": n, "total": len(sites), "discovered": discovered}})
-    def has_contact(row):
-        return any(c["type"] in {"Company inbox", "Department inbox", "Company phone", "Named work email",
-                                 "Direct business phone"} for c in row["contacts"])
-    rows.sort(key=lambda r: (-r["research_fit"]["score"], r["company"].casefold(),
+    rows.sort(key=lambda r: (not outreach_contacts(r), -r["research_fit"]["score"], r["company"].casefold(),
                              bool(r.get("name")), r.get("name", "")))
-    with_contact = sum(map(has_contact, rows))
+    with_contact = sum(bool(outreach_contacts(row)) for row in rows)
     stats = {"checked":len(sites), "total":len(sites), "discovered":discovered,
              "companies":sum(not r.get("name") for r in rows), "people":sum(bool(r.get("name")) for r in rows)}
     summary = (f'{search_summary}. Checked {stats["checked"]} of {discovered} company sites. '
-               f'{stats["companies"]} companies and {stats["people"]} people met the criteria. '
-               f'{with_contact} results have a published email or phone.')
+               f'{with_contact} outreach leads and {len(rows)-with_contact} research findings.')
     return {"items": rows, "use_progress_pages": True, "summary": summary, "stats": stats,
             "project_title": research_project_title(plan)}

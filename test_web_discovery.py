@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,24 @@ from web_discovery import search_companies
 
 
 class WebDiscoveryTests(unittest.TestCase):
+    @patch("web_discovery.executable", return_value=None)
+    @patch("web_discovery.HTTPSConnection")
+    def test_web_search_can_run_without_a_local_cli(self, connection, binary):
+        client=connection.return_value
+        response=client.getresponse.return_value
+        response.status=200
+        response.read.return_value=json.dumps({"success":True,"data":{"web":[
+            {"title":"Example Studio","url":"https://example-studio.example/"}
+        ]}}).encode()
+        rows=search_companies("animation studio UK",40)
+        connection.assert_called_once_with("api.firecrawl.dev",timeout=25)
+        method,path,body,headers=client.request.call_args.args
+        self.assertEqual((method,path),("POST","/v2/search"))
+        self.assertEqual(json.loads(body),{"query":"animation studio UK","limit":20})
+        self.assertNotIn("Authorization",headers)
+        self.assertEqual(rows[0]["website"],"https://example-studio.example/")
+        client.close.assert_called_once()
+
     @patch("web_discovery.executable", return_value=Path("/test/firecrawl-local"))
     @patch("web_discovery.run_json")
     def test_keyless_search_returns_company_hints_and_skips_directory_hits(self, run, binary):

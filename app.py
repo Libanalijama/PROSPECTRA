@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from analyse_pilot import EMAIL, GENERIC, IGNORED_LINE, PERSONAL, SOURCE_PATH_EXCLUSION, collect, fold, lines_for, reg, same_mailbox_owner
+from contact_data import employer_mismatch, person_source
 from fetch_public_pages import Collector, canonical, failure_message, collect as fetch
 from source_guide import ANIMATION_DIRECTORY, animation_directory, search_catalog
 from firecrawl_reader import FirecrawlReader, executable
@@ -37,6 +38,9 @@ SIC = {
     "Talent & management":"78101",
 }
 ROLE = re.compile(r"\b(?:founder|[Cc]o-founder|chief|ceo|director|producer|executive|manager|officer|agent|partner|head of|coordinator|lead|president|editor|showrunner|publicist|advisor|consultant)\b",re.I)
+TEAM_HEADING = re.compile(r"(?:(?:meet (?:our|the) |our )?(?:(?:leadership|management|executive) )?(?:team|leaders|founders|people)|team members)", re.I)
+EXTERNAL_HEADING = re.compile(r"\b(?:clients?|customers?|testimonials?|case (?:studies|histor(?:y|ies))|reviews?|"
+                              r"credits|collaborators|partners|what they say|success stories)\b", re.I)
 NAME = re.compile(r"[^\W\d_][\w’'\-]+(?:\s+[^\W\d_][\w’'\-]+){1,4}",re.U)
 NONPERSON = {"our","meet","about","contact","the","team","management","production","company","group","studios","limited","sales","general","department","film","work","careers","press","news"}
 DIRECTORY_SKIP = {
@@ -94,21 +98,52 @@ def possible_name(text):
     if NONPERSON.intersection(chunks) or not all(x[0].isupper() for x in text.split() if x.lower() not in {"de","van","von","da","di"}):return ""
     return text
 
-def find_people(page,domains):
+def people_sections(page, rows):
+    tags = page.get("contact_context",{})
+    path = urlsplit(page["url"]).path.casefold()
+    roster = 1 if re.search(r"/(?:team|our-team|staff|our-people|people|leadership|management|founders?)(?:/|$)", path) else 0
+    seen_heading = False
+    external = 0
+    trusted = set()
+    blocked = set()
+    for number,line in rows:
+        tag = tags.get(number,"")
+        level = int(tag[1]) if tag.startswith("h") else 0
+        if level and external and level <= external:
+            external = 0
+        if level and roster and level <= roster and seen_heading:
+            roster = 0
+        # Some sites put client section titles in styled paragraphs.
+        if ((level and EXTERNAL_HEADING.search(line)) or
+                re.fullmatch(r"(?:what (?:our )?(?:clients|customers) (?:say|are saying)|testimonials?|our clients)[?.!]?",line,re.I)):
+            external = level or 2
+            roster = 0
+        if level and TEAM_HEADING.fullmatch(line) and not external:
+            roster = level
+        seen_heading |= bool(level)
+        if external:
+            blocked.add(number)
+        elif roster:
+            trusted.add(number)
+    return trusted, blocked
+
+
+def find_people(page,domains,company=""):
     """Find tightly scoped name + role + published corporate email evidence."""
-    if SOURCE_PATH_EXCLUSION.search(page["url"]):return {}
+    if SOURCE_PATH_EXCLUSION.search(page["url"]) or not person_source(page["url"]):return {}
     src=reg(urlsplit(page["url"]).hostname or "")
     if src not in domains:return {}
     rows=lines_for(page)
+    trusted, blocked = people_sections(page, rows)
     found={}
-    for ix,(_,line) in enumerate(rows):
-        if IGNORED_LINE.search(line):continue
+    for ix,(number,line) in enumerate(rows):
+        if number in blocked or IGNORED_LINE.search(line):continue
         for m in EMAIL.finditer(line):
             email=m[0].lower()
             local,domain=email.split("@",1)
             if reg(domain) not in domains or reg(domain) in PERSONAL or GENERIC.fullmatch(local):continue
             before=line[:m.start()].strip(" ,:;·-–—|(").strip()
-            prev=[s for _,s in rows[max(0,ix-3):ix]]
+            prev=[s for n,s in rows[max(0,ix-3):ix] if n not in blocked]
             candidate=None
             # Same card. Stop on the first adjacent matching person.
             fragments=prev+([before] if before else [])
@@ -131,25 +166,23 @@ def find_people(page,domains):
                         break
             if candidate:
                 name,title=candidate
-                found[fold(name)]=(name,title)
+                if not employer_mismatch(title,company or src,page["url"]):
+                    found[fold(name)]=(name,title)
     # A labelled team roster may publish names and roles without personal routes.
     # Leave testimonial authors, credits, and arbitrary name-like headings out.
-    path = urlsplit(page["url"]).path.casefold()
-    is_team = bool(re.search(r"/(?:team|our-team|staff|our-people|people|leadership|management|founders?)(?:/|$)", path))
-    for i, (_, line) in enumerate(rows):
-        if re.fullmatch(r"(?:meet (?:our|the) (?:team|founders|leaders)|our (?:team|people|leadership|founders)|team members|leadership team|management team)", line, re.I):
-            is_team = True
-            continue
-        if re.fullmatch(r"(?:clients|credits|testimonials|partners|contact|related|news|collaborators)", line, re.I):
-            is_team = False
-        if is_team:
+    for i, (number, line) in enumerate(rows):
+        if number in trusted:
             parts = re.split(r"\s+[|·–—-]\s+|,\s+", line, maxsplit=1)
             name = possible_name(parts[0])
-            title = parts[1] if len(parts)==2 else rows[i+1][1] if i+1<len(rows) else ""
+            title = parts[1] if len(parts)==2 else rows[i+1][1] if i+1<len(rows) and rows[i+1][0] in trusted else ""
+            if not name and (marker := ROLE.search(line)):
+                name = possible_name(line[:marker.start()].strip())
+                title = line[marker.start():]
             if (name and ROLE.search(title) and len(title) <= 72 and len(title.split()) <= 9
                     and not re.search(r"[@:.!?]", title)
-                    and not re.search(r"\b(?:former|previous|past|client|guest|freelance|represent(?:ed|s))\b", title, re.I)):
-                found[fold(name)] = (name, title)
+                    and not re.search(r"\b(?:former|previous|past|client|guest|freelance|represent(?:ed|s))\b", title, re.I)
+                    and not employer_mismatch(title,company or src,page["url"])):
+                found.setdefault(fold(name), (name, title))
     return found
 
 
@@ -181,7 +214,7 @@ def scan_site(payload, progress=None, include_observations=False):
     people = {}
     claims = {}
     for page in readable:
-        for key, (name, title) in find_people(page, {domain}).items():
+        for key, (name, title) in find_people(page, {domain}, company).items():
             people.setdefault(key, (name, title))
             claims.setdefault(key, []).append({"role":title, "url":page["url"], "date":date.today().isoformat()})
     if known:
@@ -190,8 +223,11 @@ def scan_site(payload, progress=None, include_observations=False):
     identities = [{"lead_id":key, "full_name":value[0]} for key, value in people.items()]
     evidence = []
     for page in readable:
-        lines = dict(lines_for(page))
-        evidence_rows = collect(page, identities, org)
+        rows = lines_for(page)
+        lines = dict(rows)
+        _, blocked = people_sections(page, rows)
+        evidence_rows = [r for r in collect(page, identities, org) if not r["lead_id"] or (
+            person_source(page["url"]) and not any(int(n) in blocked for n in r["source_lines"].split("–")))]
         for row in evidence_rows:
             first, _, last = row["source_lines"].partition("–")
             # Show the actual publication surrounding the matched value.
@@ -220,8 +256,14 @@ def scan_site(payload, progress=None, include_observations=False):
         result["summary"] = ("No published contact evidence appeared in the pages read."
                              if readable else "No public pages could be read. Open the fetch attempts for details.")
     if include_observations:
-        result["observations"] = [{"url": p["url"], "text": line[:300]} for p in readable
-                                  for _, line in lines_for(p)[:400] if 8 <= len(line) <= 500]
+        observations = []
+        for page in readable:
+            rows = lines_for(page)
+            _, blocked = people_sections(page, rows)
+            tags = page.get("contact_context",{})
+            observations.extend({"url":page["url"], "text":line[:300], "address":tags.get(number)=="address"}
+                                for number,line in rows[:400] if 8<=len(line)<=500 and number not in blocked)
+        result["observations"] = observations
     return result
 
 class Directory(HTMLParser):

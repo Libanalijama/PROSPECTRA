@@ -61,3 +61,11 @@ Thirty automated tests passed. The packaged service derived titles from buyer, l
 ## Office phone labels in 1.2.2
 
 All 32 automated tests passed. An ARM64 build was extracted and signature-checked. In the packaged app, a live website scan with Firecrawl Local read Impression’s contact page, displayed Nottingham, London and Manchester next to their respective office numbers, linked the rows to the official evidence, and exported the mappings in the project CSV. The test suite also checks shortlist export, backup restore and leaving the office blank when the source does not establish the association. [Impression contact page](https://www.impressiondigital.com/get-in-touch/)
+
+## Outreach workflow in 1.3.0
+
+All 36 automated tests passed. They cover testimonial attribution, geographic evidence, company deduplication, named route ownership, project export scope, CSV reimport, and the direct Firecrawl Search API path without the optional CLI.
+
+On an isolated copy of an existing project, the default CSV contained 15 outreach rows. Rich Clicks appeared once through its company inbox, and the four misattributed testimonial rows were excluded from the project and both exports. A fresh scan confirmed the company inbox and excluded the four testimonial roles. Impression’s Nottingham, London and Manchester office labels were verified again. [Rich Clicks](https://www.richclicks.co.uk/) · [Impression](https://www.impressiondigital.com/get-in-touch/)
+
+A packaged run used Codex CLI to plan a UK CRM and marketing automation search. With Firecrawl Local disabled, three cloud queries found 22 candidate sites. Ten were checked. The result contained one outreach lead, AAZZ Agency, and three research findings. The browser workflow reviewed the evidence, accepted and shortlisted the lead, restarted the service, and verified both the project CSV and shortlist exports. A separate synthetic demo covered named contact evidence and private/demo isolation. The ARM64 archive passed signature and extraction checks, and the native app opened an isolated local workspace. [AAZZ Agency](https://aazzagency.co.uk/services/digital-marketing-services/marketing-automation)

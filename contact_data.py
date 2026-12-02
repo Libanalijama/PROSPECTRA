@@ -8,7 +8,7 @@ import json
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-from analyse_pilot import GENERIC, PERSONAL
+from analyse_pilot import GENERIC, PERSONAL, fold, same_mailbox_owner
 
 COMPANY_CHANNELS = {"Company inbox", "Department inbox", "Company phone", "Business form"}
 PERSON_CHANNELS = {"Named work email", "Direct business phone", "Professional profile"}
@@ -58,6 +58,66 @@ def safe_url(value, add_scheme=False):
 
 def domain(url):
     return (urlsplit(url).hostname or "").removeprefix("www.")
+
+def person_source(url):
+    path = urlsplit(url).path.casefold()
+    return not re.search(r"/(?:blogs?|news|resources|case-stud(?:y|ies)|case-histor(?:y|ies)|"
+                         r"client-stories|success-stories|testimonials?|reviews?|portfolio|clients)(?:/|$)", path)
+
+
+def employer_mismatch(role, company, website):
+    claim = re.search(r"\b(?:at)\s+(.+)$", role, re.I)
+    if not claim:
+        claim = re.search(r"\b(?:co[- ]?founder|founder|owner|ceo|president)\s+of\s+(.+)$", role, re.I)
+    if not claim:
+        return False
+
+    def brand(value):
+        return re.sub(r"\b(?:ltd|limited|inc|llc|plc)\b|\s", "", fold(value))
+
+    claimed = brand(claim[1])
+    aliases = {brand(company), brand(domain(website).split(".")[0])}
+    return bool(claimed and claimed not in aliases)
+
+
+def misattributed_person(row):
+    role = row.get("role","")
+    return bool(row.get("name") and (re.match(r"^(?:former|previous|retired)\b|^ex-",role,re.I)
+                or employer_mismatch(role,row["company"],row.get("website",""))))
+
+
+def outreach_contacts(row):
+    named = bool(row.get("name"))
+    host = domain(row.get("website",""))
+    if row.get("held") or misattributed_person(row):
+        return []
+    if named:
+        role_url = row.get("role_source_url") or ""
+        if not (row.get("role") and host and role_url and domain(role_url)==host and person_source(role_url)):
+            return []
+    types = {"Named work email", "Direct business phone"} if named else COMPANY_CHANNELS - {"Business form"}
+    return [c for c in row["contacts"] if c["type"] in types and c.get("url")
+            and c.get("ownership")!="Unconfirmed" and re.search(r"published|source.attributed", c.get("status",""), re.I)
+            and (not named or (domain(c["url"])==host and person_source(c["url"])))
+            and (c["type"]!="Named work email" or (
+                domain("https://" + c["value"].rsplit("@",1)[-1])==host and same_mailbox_owner(c["value"],row["name"])))]
+
+
+def outreach_rows(rows):
+    unique = {}
+    for row in rows:
+        contacts = outreach_contacts(row)
+        if not contacts:
+            continue
+        employer = domain(row["website"]) or fold(row["company"])
+        identity = (employer, fold(row["name"]))
+        if identity not in unique or (row["decision"]=="accepted" and unique[identity]["decision"]!="accepted"):
+            unique[identity] = dict(row,contacts=list(contacts))
+        elif row["decision"]==unique[identity]["decision"]:
+            prior = unique[identity]["contacts"]
+            prior.extend(c for c in contacts if c not in prior)
+    return list(unique.values())
+
 
 def profile_url(value):
     url = safe_url(value, True)
@@ -237,7 +297,8 @@ def csv_rows(contents):
                 role=get("role","role_as_supplied","source_title","title"),website=get("website","website_as_supplied","company_website"),
                 sector=get("sector","company_industry","industry"),location=get("location","person_location_as_supplied","company_country"),
                 registry_number=get("registry_number","company_number"),profile=get("linkedin","personal_linkedin","personal_linkedin_profile","professional_profile","professional_profile_candidate"),
-                source_url=get("source_url","record_source_url"),source="CSV import",observed=get("last_source_observation_date","source_observation_date","date_observed"),
+                source_url=get("source_url","record_source_url"),role_source_url=get("role_source_url"),
+                source="CSV import",observed=get("last_source_observation_date","source_observation_date","date_observed"),
                 relationship=get("relationship_type"),relationship_status=get("relationship_status","source_relationship_status"),permitted_use=get("lawful_use_status","permission_status"),
                 suppression_status=get("suppression_status","suppressed"),contact_restriction=get("contact_restriction","restricted"),
                 source_ids=as_dict(parsed_json(get("source_ids_json"),{},"source_ids_json")))
@@ -327,9 +388,9 @@ def export_csv(rows):
 
 
 def export_project_csv(rows):
-    fields = ("company", "name", "role", "website", "location", "sector", "review_status",
-              "company_email", "named_work_email", "company_phone", "company_phone_offices", "direct_business_phone",
-              "business_form", "linkedin", "source_url", "email_sources", "phone_sources", "contact_evidence_json")
+    fields = ("company", "name", "role", "contact_scope", "company_email", "named_work_email", "email_sources",
+              "company_phone", "direct_business_phone", "company_phone_offices", "phone_sources", "role_source_url",
+              "website", "location", "sector", "review_status", "business_form", "linkedin", "source_url", "contact_evidence_json")
     buf = io.StringIO(newline="")
     writer = csv.DictWriter(buf, fields, quoting=csv.QUOTE_ALL)
     writer.writeheader()
@@ -340,7 +401,9 @@ def export_project_csv(rows):
             return " | ".join(dict.fromkeys(c[field] for c in contacts if c["type"] in types))
 
         line = {key: row.get(key, "") for key in fields}
-        line.update(review_status=row["decision"], company_email=join("value", "Company inbox", "Department inbox"),
+        scope = "Named person" if row["name"] else "Company (shared)"
+        line.update(review_status=row["decision"], contact_scope=scope if outreach_contacts(row) else "Research only",
+                    company_email=join("value", "Company inbox", "Department inbox"),
                     named_work_email=join("value", "Named work email"), company_phone=join("value", "Company phone"),
                     company_phone_offices=phone_office_summary(contacts),
                     direct_business_phone=join("value", "Direct business phone"),

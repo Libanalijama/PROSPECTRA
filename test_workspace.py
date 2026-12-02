@@ -118,6 +118,42 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(cells["company_phone_offices"],"London office (+441632960043)")
             self.assertEqual(json.loads(cells["contact_evidence_json"])[0]["office"],"London")
 
+    def test_outreach_export_requires_a_source_and_keeps_company_and_person_routes_separate(self):
+        team = "https://far-lantern.example/team"
+        rows = [
+            candidate(contacts=[route("Company inbox","studio@far-lantern.example")]),
+            candidate(observed="2026-01-16", contacts=[route("Company phone","+441632960042",office="London")]),
+            candidate(name="Jamie Test",role="Founder",role_source_url=team,
+                      contacts=[route("Named work email","jamie.test@far-lantern.example")]),
+            candidate(name="Rowan Vale",role="Managing Director",role_source_url=team),
+            candidate(name="Rory North",role="CEO at Different Company",role_source_url=team,
+                      contacts=[route("Named work email","rory.north@far-lantern.example")]),
+            candidate(name="Ellis March",role="Producer",role_source_url=team,
+                      contacts=[route("Company inbox","studio@far-lantern.example")]),
+            candidate(name="Morgan Day",role="Producer",role_source_url=team,
+                      contacts=[route("Named work email","morgan.day@other-business.example")]),
+            candidate(company="Form only",website="https://form-only.example/",
+                      contacts=[route("Business form","https://form-only.example/contact")]),
+        ]
+        run="e"*32
+        self.call("stage",rows=rows,run={"id":run,"kind":"research"})
+        results=self.call("project",id=run)["rows"]
+        self.assertEqual(len(results),7)
+        self.assertNotIn("Rory North",{r["name"] for r in results})
+        self.assertEqual(self.call("state")["runs"][0]["count"],7)
+        downloaded=list(csv.DictReader(io.StringIO(self.call("project-export",id=run)["csv"].lstrip("\ufeff"))))
+        self.assertEqual([(r["name"],r["contact_scope"]) for r in downloaded],
+                         [("","Company (shared)"),("Jamie Test","Named person")])
+        shared,named=downloaded
+        self.assertEqual(shared["company_email"],"studio@far-lantern.example")
+        self.assertEqual(shared["company_phone_offices"],"London office (+441632960042)")
+        self.assertEqual(named["role_source_url"],team)
+        self.assertEqual(named["email_sources"],team)
+        self.assertFalse(named["company_email"])
+        self.assertEqual(self.call("project-export",id=run,scope="research")["count"],7)
+        imported=self.call("import",csv=self.call("project-export",id=run)["csv"])
+        self.assertEqual(self.call("project-export",id=imported["run_id"])["count"],2)
+
     def test_evidence_and_shortlist_survive_restart_and_export(self):
         cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
         pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",

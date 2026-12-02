@@ -1,11 +1,13 @@
-"""Public company discovery through the Firecrawl Local CLI's web search."""
+"""Public company discovery through Firecrawl's web search."""
+from http.client import HTTPException, HTTPSConnection
+import json
 import os
 import re
 import subprocess
 from urllib.parse import urlsplit
 
 from contact_data import safe_url
-from firecrawl_reader import ReaderError, executable, run_json
+from firecrawl_reader import MAX_RESPONSE_BYTES, ReaderError, executable, run_json
 
 # These pages can supply search results but cannot establish an official company identity.
 NON_COMPANY = {
@@ -45,25 +47,47 @@ def company_title(title, host):
     return match or host.removeprefix("www.")
 
 
-def search_companies(query, limit):
-    binary = executable()
-    if not binary:
-        raise DiscoveryError("Install Firecrawl Local to search the web.")
+def cloud_search(query, limit):
+    connection = HTTPSConnection("api.firecrawl.dev",timeout=25)
+    try:
+        body = json.dumps({"query":query,"limit":limit}).encode()
+        connection.request("POST","/v2/search",body,{"Content-Type":"application/json","User-Agent":"PROSPECTRA/1.3"})
+        response = connection.getresponse()
+        if response.status in {401,402,403,429}:
+            raise DiscoveryError("Firecrawl web search unavailable. The keyless service may have reached its limit.")
+        if response.status!=200:
+            raise DiscoveryError("Firecrawl web search is temporarily unavailable.")
+        data = response.read(MAX_RESPONSE_BYTES+1)
+        if len(data)>MAX_RESPONSE_BYTES:
+            raise ReaderError("response exceeded the size limit")
+        return json.loads(data)
+    finally:
+        connection.close()
+
+
+def cli_search(binary, query, limit):
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "SSL_CERT_FILE") if k in os.environ}
     env.update(FIRECRAWL_CLOUD="search", FIRECRAWL_API_URL="https://api.firecrawl.dev",
                FIRECRAWL_CLI_CREDENTIALS=os.devnull)
+    code, result = run_json([str(binary), "search", "--limit", str(limit), "--", query], env, 25)
+    return {} if code else result
+
+
+def search_companies(query, limit):
+    binary = executable()
+    size = min(limit,20)
     try:
-        code, result = run_json([str(binary), "search", "--limit", str(min(limit, 20)), "--", query], env, 25)
-        if code or result.get("success") is not True:
+        result = cli_search(binary, query, size) if binary else cloud_search(query, size)
+        if result.get("success") is not True:
             raise DiscoveryError("Firecrawl search unavailable. The keyless service may have reached its limit.")
         hits = result["data"]["web"]
         if not isinstance(hits, list):
             raise ValueError
-    except subprocess.TimeoutExpired:
+    except (TimeoutError,subprocess.TimeoutExpired):
         raise DiscoveryError("Firecrawl web search timed out.") from None
     except DiscoveryError:
         raise
-    except (ReaderError, OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ReaderError, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
         raise DiscoveryError("Firecrawl web search returned an unreadable response.") from None
 
     items = []
