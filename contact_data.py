@@ -136,7 +136,7 @@ def normalized_contact(raw, row, suppressed):
         deliverability="Unchecked",permitted_use=clean(c.get("permitted_use") or row.get("permitted_use")) or "Unassessed",
         excerpt=clean(c.get("excerpt"),500),source_ref=clean(c.get("source_ref")),source_lines=clean(c.get("source_lines")),licence_scope=clean(c.get("licence_scope")) or "Unassessed")
 
-FIT_LABELS = {"Industry", "Location", "Buyer role", "Buying signal"}
+FIT_LABELS = {"Industry", "Location", "Buyer role", "Buyer workflow", "Buying signal"}
 
 
 def normalize_fit(raw):
@@ -149,7 +149,7 @@ def normalize_fit(raw):
         raise ValueError("Invalid lead fit scores.")
     mode = clean(raw.get("mode"), 50)
     matches = []
-    for item in as_list(raw.get("matches"), 4):
+    for item in as_list(raw.get("matches"), 5):
         item = as_dict(item)
         url = safe_url(item.get("url"))
         label = clean(item.get("criterion"), 35)

@@ -152,6 +152,11 @@ def scan_site(payload, progress=None, include_observations=False):
     company = str(payload.get("company") or urlsplit(site).hostname)[:160]
     known = str(payload.get("name") or "").strip()[:150]
     domain = reg(urlsplit(site).hostname)
+    initial = payload.get("initial_page")
+    if initial:
+        initial = website(initial)
+        if (urlsplit(initial).hostname.removeprefix("www.") == urlsplit(site).hostname.removeprefix("www.")):
+            site = initial
     org = {"company_id":"scan", "organisation":company, "site":site, "domains":[domain]}
     pages = []
     options = {}

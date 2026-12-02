@@ -124,10 +124,10 @@ function discoverForm(){
   const values=searchParams[mode];let fields="",help="",submit="",extras="";
   if(mode==="research"){
     fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
-      field("Target industry","industry",values.industry,"e.g. Animation")+field("Location","location",values.location,"e.g. United Kingdom")+
-      field("Decision-maker role","role",values.role,"e.g. Production Manager")+field("Buying signal","signals",values.signals,"e.g. Expanding production slate")+
+      field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+field("Location","location",values.location,"e.g. United Kingdom")+
+      field("Decision-maker role (optional)","role",values.role,"Inferred from your brief")+field("Buying signal (optional)","signals",values.signals,"e.g. Hiring a CRM specialist")+
       field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true});
-    help="Research up to four companies from the UK guide or a selected directory. See which criteria each source supports.";submit="Research leads";
+    help="Check up to four companies per run. If you enter an industry or location, each must have supporting evidence.";submit="Research leads";
   }else if(mode==="catalog"){
     fields=field("Industry or sector","sector",values.sector,"e.g. Film & TV")+field("Location","location",values.location,"e.g. Bristol")+field("Target role","role",values.role,"e.g. Producer")+field("Company keyword","query",values.query,"Company name");
     help="Search a small, curated guide to UK businesses by sector, location or team function.";submit="Find companies";
@@ -150,13 +150,20 @@ function discoverForm(){
   }
   return `<form id="discover-form" class="pad"><div class="form-grid">${fields}</div>${extras?`<div class="form-help">${extras}</div>`:""}<div class="form-foot"><p>${escape(help)}</p><button type="submit" class="btn primary" ${busy()?"disabled":""}>${escape(submit)} ${icon("arrow")}</button></div></form>`;
 }
+function buyerProfile(plan){
+  if(!plan)return "";
+  const criteria=[["Likely buyers",plan.industry],["Location",plan.location],["Decision-makers",plan.role],
+    ["Work they already do",plan.workflow],["Buying signals",plan.signal]];
+  return `<details class="form-help"><summary>Buyer profile · ${escape(plan.mode)}</summary><dl>${criteria
+    .filter(([,values])=>values?.length).map(([label,values])=>`<dt>${label}</dt><dd>${escape(values.join(", "))}</dd>`).join("")}</dl></details>`;
+}
 function jobPanel(){
   const j=liveJob;if(!j)return "";
   const pending=["running","queued"].includes(j.status),failed=j.status==="failed";
   const label=failed?"Research stopped":pending?(j.status==="queued"?"Research queued":"Research in progress"):"Research complete";
   const count=j.count||0;
   const detail=failed?(j.error||"The source could not be read."):(pending?"Checking the selected source…":(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
-  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed&&count?button("Open review queue","review","",{icon:"review"}):""}</div></article>`;
+  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${buyerProfile(j.plan)}${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed&&count?button("Open review queue","review","",{icon:"review"}):""}</div></article>`;
 }
 function discoverView(){
   return heading("Discover companies","Find organisations and research the business contacts they publish.")+
@@ -168,13 +175,26 @@ function discoverView(){
 function rowById(rows,id){return rows.find(r=>String(r.id)===String(id));}
 function describeLead(r){return [r.name?r.company:"Organisation",r.role,r.sector,r.location].filter(Boolean).join(" · ");}
 function contacts(row){return Array.isArray(row.contacts)?row.contacts:[];}
+function contactRoutes(entries){
+  const groups=new Map();
+  entries.forEach((contact,index)=>{
+    const value=String(contact.value||"").trim();
+    const key=contact.type+"|"+(/phone/i.test(contact.type)?value.replace(/[^0-9x]/gi,""):value.toLowerCase());
+    const group=groups.get(key)||{contact,entries:[],indexes:[]};
+    group.entries.push(contact);group.indexes.push(index);groups.set(key,group);
+  });
+  return Array.from(groups.values());
+}
 function signalDetails(c){
   const fields=[["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
   return `<details><summary>Verification details</summary><dl>${fields.filter(([,value])=>value).map(([label,value])=>`<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`).join("")}</dl></details>`;
 }
-function evidence(c,index,selectable){
+function evidence(route,selectable){
+  const c=route.contact;
+  const others=route.entries.slice(1);
+  const additional=others.length?`<details><summary>${others.length} more ${others.length===1?"observation":"observations"}</summary>${others.map(item=>`<div class="role-claim"><div class="meta">${escape([item.source_type,dateLabel(item.date)].filter(Boolean).join(" · "))}</div>${item.excerpt?`<p>${escape(item.excerpt)}</p>`:""}${safeLink(item.url,"View source")}${signalDetails(item)}</div>`).join("")}</details>`:"";
   const clickable=["Professional profile","Business form"].includes(c.type)?safeLink(c.value,c.value):"";
-  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${index}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${c.excerpt?`<p>${escape(c.excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}</div></div></div>`;
+  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${c.excerpt?`<p>${escape(c.excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
 }
 function leadFields(r){
   return field("Company name","company",r.company,"Company",{required:true})+field("Official website","website",r.website,"example.co.uk")+
@@ -191,18 +211,18 @@ function fitCard(fit){
 }
 function reviewView(){
   const entries=state.review;
-  const rows=entries.map(r=>`<article class="review-row">${tile(r.name?"person":"company")}<div class="grow"><h3>${escape(r.name||r.company)}</h3><div class="meta">${escape(describeLead(r))}</div><div class="meta">${escape(r.source||"Local source")} · ${r.held?"Restricted · ":""}${contacts(r).length} contact ${contacts(r).length===1?"finding":"findings"}</div></div>${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit points","green"):""}${matchFlag(r.match)}${button("Review","inspect-review","",{id:r.id})}</article>`).join("");
+  const rows=entries.map(r=>{const count=contactRoutes(contacts(r)).length;return `<article class="review-row">${tile(r.name?"person":"company")}<div class="grow"><h3>${escape(r.name||r.company)}</h3><div class="meta">${escape(describeLead(r))}</div><div class="meta">${escape(r.source||"Local source")} · ${r.held?"Restricted · ":""}${count} contact ${count===1?"route":"routes"}</div></div>${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit points","green"):""}${matchFlag(r.match)}${button("Review","inspect-review","",{id:r.id})}</article>`;}).join("");
   return heading("Review queue","Check each source and choose which findings to add to your workspace.")+`<div class="section-head"><h2>Pending review</h2>${chip(String(entries.length))}</div><section class="panel">${rows||empty("review","Your queue is clear","New discoveries and CSV imports appear here for review.",button("Discover companies","discover","primary",{icon:"discover"}))}</section>`;
 }
 function openReview(id){
   const r=rowById(state.review,id);if(!r)return;
   activeDrawer={type:"review",id};
-  const routes=contacts(r);
+  const routes=contactRoutes(contacts(r));
   const matches=r.matches||[];
   let conflict="";
   if(r.match==="conflict")conflict=`<div class="group"><h3>Resolve identity</h3><div class="note warn">${escape(r.reason||"Multiple records could match. Choose how to keep this evidence.")}</div><label class="field form-help">Apply this finding to<select required name="resolution"><option value="">Choose a record</option><option value="separate">Keep as a separate record</option>${matches.map(m=>option("link:"+m.id,[m.name||m.company,m.name&&m.company,m.role].filter(Boolean).join(" · "),"")).join("")}</select></label></div>`;
   else if(r.match==="duplicate")conflict=`<div class="group"><div class="note">${escape(r.reason||"This finding matches an existing record. Accept it to add its evidence.")}</div></div>`;
-  const body=`<form id="review-form" data-id="${escape(id)}"><div class="group"><div class="row-head"><h3>Record source</h3>${matchFlag(r.match)}</div><p>${escape(r.source||"Local source")} ${r.observed?"· "+escape(dateLabel(r.observed)):""}</p>${safeLink(r.source_url,r.source_url)}</div>${fitCard(r.research_fit)}${conflict}<div class="group"><h3>Record details</h3><div class="form-grid">${leadFields(r)}</div></div><div class="group"><h3>Contact evidence</h3>${routes.length?`<p>Keep the channels supported by the source.</p>${routes.map((c,i)=>evidence(c,i,true)).join("")}`:`<p>Accept this record to continue researching its official website.</p>`}</div></form>`;
+  const body=`<form id="review-form" data-id="${escape(id)}"><div class="group"><div class="row-head"><h3>Record source</h3>${matchFlag(r.match)}</div><p>${escape(r.source||"Local source")} ${r.observed?"· "+escape(dateLabel(r.observed)):""}</p>${safeLink(r.source_url,r.source_url)}</div>${fitCard(r.research_fit)}${conflict}<div class="group"><h3>Record details</h3><div class="form-grid">${leadFields(r)}</div></div><div class="group"><h3>Contact evidence</h3>${routes.length?`<p>Keep the channels supported by the source.</p>${routes.map(route=>evidence(route,true)).join("")}`:`<p>Accept this record to continue researching its official website.</p>`}</div></form>`;
   modal(r.name||r.company,"Review candidate · "+describeLead(r),body,
     button("Reject","reject","danger",{id})+`<button class="btn primary" type="submit" form="review-form">${icon("check")} Accept finding</button>`,true);
 }
@@ -255,7 +275,7 @@ function openLead(id){
   const r=rowById(state.leads,id);if(!r)return;
   activeDrawer={type:"lead",id};
   const cs=contacts(r),org=cs.filter(c=>c.scope==="company"),personal=cs.filter(c=>c.scope!=="company");
-  function list(label,items){return `<div class="group"><h3>${label}</h3>${items.length?items.map((c,i)=>evidence(c,i,false)).join(""):`<p>No ${label.toLowerCase()} on file.</p>`}</div>`;}
+  function list(label,items){return `<div class="group"><h3>${label}</h3>${items.length?contactRoutes(items).map(route=>evidence(route,false)).join(""):`<p>No ${label.toLowerCase()} on file.</p>`}</div>`;}
   const claims=r.claims||[];
   const fit=[...(r.record_sources||[])].reverse().find(s=>s.research_fit)?.research_fit;
   const claimSection=claims.length?`<div class="group"><h3>Role and employer evidence</h3>${claims.map(c=>`<div class="role-claim"><strong>${escape([c.role,c.company].filter(Boolean).join(" · ")||"Employer claim")}</strong><div class="meta">${escape([c.relationship,c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${safeLink(c.url,"View source")}</div>`).join("")}</div>`:"";
@@ -348,7 +368,7 @@ async function accept(form){
   const id=form.dataset.id,r=rowById(state.review,id);if(!r)return;
   const data=Object.fromEntries(new FormData(form)),resolution=data.resolution||"";delete data.resolution;
   const edits=Object.fromEntries(Object.entries(data).filter(([key,value])=>value!==(r[key]||"")));
-  const checked=new Set([...form.querySelectorAll(".candidate-channel:checked")].map(el=>Number(el.value)));
+  const checked=new Set([...form.querySelectorAll(".candidate-channel:checked")].flatMap(el=>el.value.split(",").map(Number)));
   if(checked.size!==contacts(r).length)edits.contacts=contacts(r).filter((_,i)=>checked.has(i));
   const payload={id:r.id,decision:"accept",edits};
   if(resolution==="separate")payload.resolution="separate";

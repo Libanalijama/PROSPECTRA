@@ -2,7 +2,7 @@
 
 ## Baseline and local workflow
 
-The six original prototype tests passed before implementation. The 22 release checks cover review decisions, competing role and employer claims, duplicate and repeat scans, suppression, unsafe URLs, formula-safe export, SQLite restart, backup restore, and Firecrawl Local isolation.
+The six original prototype tests passed before implementation. The 23 release checks cover review decisions, competing role and employer claims, duplicate and repeat scans, suppression, unsafe URLs, formula-safe export, SQLite restart, backup restore, and Firecrawl Local isolation.
 
 The browser test followed the sample directory to Northline Studios, opened an offline source, accepted the company, scanned the official fixture pages, accepted company routes and a named email, rejected another finding, and shortlisted both accepted records. It stopped and relaunched the local service, confirmed the shortlist persisted, and downloaded a CSV containing the original URLs. It also checked private/demo isolation and a 740-pixel window.
 
@@ -31,3 +31,9 @@ Firecrawl Local 0.1.1 read additional page copies for A Productions, Aspect and 
 For a Bristol animation scheduling brief, the Apple model generated search terms on-device. The research run used the animation directory and official company sites to stage four companies and four role candidates. The four individual roles had public evidence and no individual contact routes in that run. [A Productions](https://aproductions.co.uk/about/) · [Aardman](https://www.aardman.com/) · [Rumpus Animation](https://rumpusanimation.com/) · [Wildseed Studios](https://wildseedstudios.com/)
 
 The packaged browser workflow submitted a product brief, confirmed Apple on-device planning and Firecrawl Local page reads, opened ranked source evidence, and accepted a result into SQLite. The native macOS bundle also launched successfully with the packaged service.
+
+## Buyer fit and repeated observations
+
+A regression test supplies a marketing platform brief with CRM, newsletters and funnels. It verifies that the app infers agency buyers and specific decision-making roles, checks workflow evidence, ignores a general request for any buying signal, and excludes a UK video studio with a marketing-related testimonial.
+
+The live packaged workflow accepted a marketing software brief and a UK location, with industry and roles left blank. It staged Digital FRK, Digital Media Team, UK Marketing Service and AAZZ Agency, with operating evidence on their official sites. The four were company-level opportunities for review. The branded brief used built-in buyer inference. A separate animation software brief verified that the on-device model inferred industries and roles from the product description. A live WONKY Films rescan displayed a single phone route and kept the separate source observations. [Digital FRK](https://digitalfrk.com/) · [Digital Media Team](https://www.digitalmediateam.co.uk/services/email-crm) · [UK Marketing Service](https://ukmarketingservice.com/marketing-automation/) · [AAZZ Agency](https://aazzagency.co.uk/services/digital-marketing-services/marketing-automation) · [WONKY Films](https://wonkyfilms.com/contact/)

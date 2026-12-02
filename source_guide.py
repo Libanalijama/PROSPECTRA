@@ -13,6 +13,15 @@ ANIMATION_DATA = ANIMATION_DIRECTORY + "data/studios.json"
 ANIMATION_ATTRIBUTION = "AnimStudios.org · CC BY 4.0 · company metadata selected"
 
 GUIDE = (
+    ("Digital FRK", "https://digitalfrk.com/", "https://digitalfrk.com/",
+     "Digital marketing agency · CRM and automation", "London, UK", ""),
+    ("Digital Media Team", "https://www.digitalmediateam.co.uk/", "https://www.digitalmediateam.co.uk/services/email-crm",
+     "Digital marketing agency · Email and CRM", "Manchester, UK", ""),
+    ("UK Marketing Service", "https://ukmarketingservice.com/", "https://ukmarketingservice.com/marketing-automation/",
+     "Marketing automation agency · CRM and email", "United Kingdom", ""),
+    ("AAZZ Agency", "https://aazzagency.co.uk/", "https://aazzagency.co.uk/services/digital-marketing-services/marketing-automation",
+     "Digital marketing agency · Marketing automation", "United Kingdom", ""),
+
     ("A Productions", "https://aproductions.co.uk/", "https://aproductions.co.uk/about/",
      "Film & TV · Animation", "Bristol, UK", "Producer, Director, Studio Manager, Designer, Animator"),
     ("WONKY Films", "https://wonkyfilms.com/", "https://wonkyfilms.com/about/",

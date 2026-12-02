@@ -17,9 +17,9 @@ For live research, choose **Company website**, the **UK source guide**, a permit
 
 ## Research leads from a product brief
 
-In **Discover → Lead research**, describe what you sell and add a target industry, location, buyer role, or buying signal. An optional trade directory broadens the candidate set. The app runs up to four company checks and stages a ranked review queue with source links for each matched criterion.
+In **Discover → Lead research**, describe what you sell and tell PROSPECTRA where to look. Open **Buyer profile** in the job panel to see the industries, roles and ways of working the agent used to find matches. Add an industry, buyer role or buying signal when you have a more specific target. An optional trade directory broadens the candidate set. The app checks up to four companies and stages matches with supporting sources.
 
-On a Mac with Apple Intelligence available, the bundled planner uses the on-device Apple model to suggest search phrases and role synonyms. With the model unavailable, enter explicit criteria to run the same workflow. The product brief stays on the Mac. Public requests use company and directory URLs. Fit points indicate which criteria had supporting evidence in the pages read.
+On a Mac with Apple Intelligence available, the bundled planner uses the on-device Apple model to suggest search phrases and role synonyms. For supported marketing-platform briefs, the built-in buyer profile works even when the on-device model is unavailable. For other briefs, enter explicit criteria if the model is unavailable. The product brief stays on the Mac. Public requests use company and directory URLs. Fit points indicate which criteria had supporting evidence in the pages read. Explicit location and sector criteria require supporting evidence. Marketing-platform research checks for agencies that publish relevant services such as CRM automation or email campaigns. The review drawer shows each contact route once, with its observations grouped beneath it.
 
 Firecrawl's hosted Agent API is a separate cloud feature. PROSPECTRA uses Firecrawl Local for supplemental page reads and runs the prospecting workflow on the Mac. [Apple on-device model](https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel) · [Firecrawl Agent API](https://docs.firecrawl.dev/features/agent)
 

@@ -50,6 +50,8 @@ class ResearchJobs:
 
         def progress(page):
             with self.lock:
+                if "plan" in page:
+                    job["plan"] = page["plan"]
                 job["pages"].append({"url": page.get("url", ""), "status": page.get("status", "")})
 
         def run():
@@ -72,7 +74,7 @@ class ResearchJobs:
                 if rows and not count:
                     summary = "Findings already reviewed or queued."
                 elif not rows:
-                    summary = "No matching findings. Inspect the source or try another search."
+                    summary = result.get("summary") or "No matching findings. Inspect the source or try another search."
                 store.call("history", {"kind": kind, "summary": summary, "pages": pages})
                 with self.lock:
                     job.update(status="complete", count=count, pages=pages, summary=summary)

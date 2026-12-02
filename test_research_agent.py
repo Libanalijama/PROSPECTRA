@@ -48,6 +48,28 @@ class ResearchAgentTest(unittest.TestCase):
             self.assertEqual(saved["record_sources"][0]["research_fit"], fit)
             self.assertIn(STUDIO + "about", reopened.call("export", {"ids": [lead]})["csv"])
 
+    @patch("research_agent.generate_terms", return_value={
+        "industries": ["software"], "roles": ["decision maker"], "workflows": ["automation"], "signals": ["growth"],
+    })
+    def test_marketing_product_infers_a_buyer_and_holds_out_video_studios(self, _):
+        buyer = dict(ITEM, company="Example Digital", sector="Digital marketing agency", website="https://example.net/")
+        adjacent = dict(ITEM, company="Example Video", sector="Video production · Advertising", website="https://example.org/")
+        brief = {"product":"Marketing platform for CRM, newsletters and sales funnels",
+                 "location":"United Kingdom","role":"anyone who is a decision maker","signals":"anything"}
+        def scan(request, **kwargs):
+            text = ("We run email marketing and implement CRM automation for clients." if request["company"] == buyer["company"]
+                    else "A testimonial from the client's marketing director.")
+            return {"company":request["company"], "company_contacts":[], "people":[],
+                    "observations":[{"url":request["site"], "text":text}]}
+        events = []
+        result = research(brief, events.append, lambda _: {"items":[]}, lambda _:{"items":[buyer, adjacent]}, scan, False)
+        self.assertEqual([r["company"] for r in result["items"]], [buyer["company"]])
+        self.assertIn("founder", events[0]["plan"]["role"])
+        self.assertIn("crm automation", events[0]["plan"]["workflow"])
+        self.assertEqual(events[0]["plan"]["signal"], [])
+        self.assertIn("Buyer workflow", {m["criterion"] for m in result["items"][0]["research_fit"]["matches"]})
+        self.assertNotIn("software", events[0]["plan"]["industry"])
+
     @patch("research_agent.generate_terms", return_value={})
     def test_manual_fallback_does_not_score_a_negated_signal(self, _):
         scan = Mock(return_value={"company": "Example Studio", "company_contacts": [], "people": [],
