@@ -205,17 +205,20 @@ function contactRoutes(entries){
   });
   return Array.from(groups.values());
 }
+function officeLabels(route){
+  return [...new Set(route.entries.map(c=>c.office).filter(Boolean))].map(office=>office+" office").join(" / ");
+}
 function signalDetails(c){
-  const fields=[["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
+  const fields=[["Office",c.office],["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
   return `<details><summary>Verification details</summary><dl>${fields.filter(([,value])=>value).map(([label,value])=>`<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`).join("")}</dl></details>`;
 }
 function evidence(route,selectable){
-  const c=route.contact;
-  const others=route.entries.slice(1);
+  const c=route.entries.find(item=>item.office)||route.contact;
+  const others=route.entries.filter(item=>item!==c);
   const additional=others.length?`<details><summary>${others.length} more ${others.length===1?"observation":"observations"}</summary>${others.map(item=>`<div class="role-claim"><div class="meta">${escape([item.source_type,dateLabel(item.date)].filter(Boolean).join(" · "))}</div>${item.excerpt&&item.type!=="Business form"?`<p>${escape(item.excerpt)}</p>`:""}${safeLink(item.url,"View source")}${signalDetails(item)}</div>`).join("")}</details>`:"";
   const clickable=c.type==="Business form"?safeLink(c.value,"Open enquiry form"):c.type==="Professional profile"?safeLink(c.value,"Open professional profile"):"";
   const excerpt=c.type==="Business form"?"":c.excerpt;
-  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${excerpt?`<p>${escape(excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
+  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([officeLabels(route),c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${excerpt?`<p>${escape(excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
 }
 function leadFields(r){
   return field("Company name","company",r.company,"Company",{required:true})+field("Official website","website",r.website,"example.co.uk")+
@@ -273,13 +276,14 @@ function showProjects(){
   navigate("review");window.scrollTo(0,0);
 }
 function contactCells(routes, kind){
-  const cells=routes.map(g=>g.contact).filter(c=>kind==="email"?/inbox|email/i.test(c.type):/phone/i.test(c.type));
+  const cells=routes.filter(({contact})=>kind==="email"?/inbox|email/i.test(contact.type):/phone/i.test(contact.type));
   if(!cells.length)return '<span class="meta">—</span>';
-  return cells.map(c=>`<div class="route-cell"><strong>${escape(c.value)}</strong><span class="meta">${escape(c.type)}</span></div>`).join("");
+  return cells.map(route=>`<div class="route-cell"><strong>${escape(route.contact.value)}</strong><span class="meta">${escape(officeLabels(route)||route.contact.type)}</span></div>`).join("");
 }
 function tableSources(r){
   const entries=new Map();
-  for(const c of contacts(r)){
+  const evidence=[...contacts(r)].sort((a,b)=>Number(!!b.office)-Number(!!a.office));
+  for(const c of evidence){
     const url=c.url||(["Business form","Professional profile"].includes(c.type)?c.value:"");
     if(!url)continue;
     const kind=c.type==="Business form"?"Enquiry form":c.type==="Professional profile"?"Professional profile":/phone/i.test(c.type)?"Phone source":"Email source";

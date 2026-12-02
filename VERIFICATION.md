@@ -57,3 +57,7 @@ In that run, Firecrawl completed three public queries and PROSPECTRA checked 10 
 ## Project titles in 1.2.1
 
 Thirty automated tests passed. The packaged service derived titles from buyer, location and product criteria. An isolated upgrade of an existing SQLite workspace replaced the clipped title, preserved the project membership and exported the same result count. Custom project names still take priority, and the version 4 backup format is supported.
+
+## Office phone labels in 1.2.2
+
+All 32 automated tests passed. An ARM64 build was extracted and signature-checked. In the packaged app, a live website scan with Firecrawl Local read Impression’s contact page, displayed Nottingham, London and Manchester next to their respective office numbers, linked the rows to the official evidence, and exported the mappings in the project CSV. The test suite also checks shortlist export, backup restore and leaving the office blank when the source does not establish the association. [Impression contact page](https://www.impressiondigital.com/get-in-touch/)

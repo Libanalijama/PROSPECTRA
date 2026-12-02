@@ -29,6 +29,8 @@ NANP_ADDRESS = re.compile(
 )
 FORM_ROLE = re.compile(r"business|general|advertis|commercial|partner|sales|production|commissioning|press|media",re.I)
 FORM_INPUT = re.compile(r"\[Input:|\[Button: ?Submit|\bcontact form\b|\bget in touch form\b|\bcontact sales\b.*?(?:demo|form)",re.I)
+OFFICE_PREFIX = re.compile(r"^(.*?)\s+(?:office|branch)(?:\s+(?:tel(?:ephone)?|phone))?\s*[:|–—-]?\s*$", re.I)
+ADDRESS_FOLLOWUP = re.compile(r"(?:view (?:on )?map|directions|get directions|tel(?:ephone)?|phone|call us)[:.]?", re.I)
 
 def reg(value):
     """Restrict collection and contact ownership to the supplied host and its www alias."""
@@ -58,6 +60,50 @@ def uk_phone(value):
     return "+44"+digits
 
 
+def office_name(value):
+    words = value.split()
+    if (1 <= len(words) <= 4 and len(value) <= 45 and all(
+            re.fullmatch(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*", word)
+            and (word[0].isupper() or (i and word in {"of", "on", "upon", "the", "de"}))
+            for i, word in enumerate(words))):
+        return value
+    return ""
+
+
+def office_context(page, rows, index, phone_start):
+    """Use an explicit phone label or an adjacent heading and address on the source."""
+    inline = OFFICE_PREFIX.fullmatch(rows[index][1][:phone_start])
+    if inline and (office := office_name(inline.group(1))):
+        return office, rows[index][0]
+    nearby = rows[max(0, index - 5):index]
+    tags = page.get("contact_context", {})
+    for offset in range(len(nearby) - 1, 0, -1):
+        number, address = nearby[offset]
+        if tags.get(number) != "address":
+            if not ADDRESS_FOLLOWUP.fullmatch(address):
+                break
+            continue
+        name_line, heading = nearby[offset - 1]
+        office = office_name(re.sub(r"\s+(?:office|branch)$", "", heading, flags=re.I))
+        if (office and tags.get(name_line, "").startswith("h") and len(address) <= 180
+                and re.search(r"\b" + re.escape(fold(office)) + r"\b", fold(address))):
+            return office, name_line
+        break
+    return "", None
+
+
+def company_phone_record(page, rows, index, match, phone):
+    # On a line with several distinct numbers, require an unambiguous single value.
+    text = rows[index][1]
+    candidates = {uk_phone(m.group()) for m in PHONE.finditer(text)}
+    candidates.update("+1" + re.sub(r"\D", "", m.group())[-10:] for m in NANP_PHONE.finditer(text)
+                      if m.group().startswith("+1") or phone.startswith("+1"))
+    candidates.discard("")
+    office, start = office_context(page, rows, index, match.start()) if len(candidates) <= 1 else ("", None)
+    return record(page, "Company phone", phone, rows[index][0], start,
+                  scope="Published company telephone", office=office)
+
+
 def north_american_phone_routes(page, rows, people, source_domain, relevant):
     north_america = source_domain.endswith((".us", ".ca")) or any(NANP_ADDRESS.search(text) for _, text in rows)
     for i, (line, text) in enumerate(rows):
@@ -72,7 +118,7 @@ def north_american_phone_routes(page, rows, people, source_domain, relevant):
         for match in NANP_PHONE.finditer(text):
             digits = re.sub(r"\D", "", match.group())[-10:]
             if (north_america or match.group().startswith("+1")) and not re.fullmatch(r"\d{3}55501\d{2}", digits):
-                yield record(page, "Company phone", "+1" + digits, line, scope="Published company telephone")
+                yield company_phone_record(page, rows, i, match, "+1" + digits)
 
 def kind_for_inbox(text):
     local=text.split("@")[0].lower()
@@ -124,13 +170,16 @@ def supporting_person(lines,index,people,value,phone=False):
     if len(uniq)==1:return candidates[0]
     return None,None
 
-def record(page,kind,value,line,last_line=None,person=None,scope=""):
-    return dict(company_id=page["company_id"],lead_id=person["lead_id"] if person else "",
+def record(page,kind,value,line,last_line=None,person=None,scope="",office=""):
+    route = dict(company_id=page["company_id"],lead_id=person["lead_id"] if person else "",
         full_name=person["full_name"] if person else "",channel_type=kind,value=value,
         source_kind="Public industry directory" if page.get("directory_target") else "Official organisation website",
         source_url=page["url"],source_ref=page.get("source_ref",""),
-        source_lines=str(line) if not last_line or line==last_line else f"{last_line}–{line}",
+        source_lines=str(line) if last_line is None or line==last_line else f"{last_line}–{line}",
         source_scope=scope,validation_status="Publicly listed; delivery and marketing permission untested")
+    if office:
+        route["office"] = office
+    return route
 
 def directory_rows(page,people,domains,rows):
     result=[]
@@ -200,7 +249,7 @@ def collect(page,people,organisation):
             elif (not phone.startswith("+447") and (ROUTE_CUE.search(prev) or relevant)
                   and not DIRECT_CUE.search(text)
                   and not any(row_contains_name(text, person["full_name"]) for person in people)):
-                out.append(record(page,"Company phone",phone,n,scope="Published UK office or company telephone"))
+                out.append(company_phone_record(page, rows, i, match, phone))
     out.extend(north_american_phone_routes(page, rows, people, source_domain, relevant))
     form_label = any(re.search(r"\b(?:business|enquiry|enquiries|contact|partnership) (?:enquiry )?form\b", t, re.I) for _, t in rows)
     if form_proof and (page.get("has_contact_form") or form_label) and relevant and FORM_ROLE.search(title+" "+path+" "+" ".join(z for _,z in rows[:25])) and not re.search(r"privacy|refund|customer.service|careers|consumer|complaints|becoming.a.client",path):

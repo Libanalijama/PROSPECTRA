@@ -106,6 +106,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(titles[custom],"Next quarter… · London")
         self.assertEqual(self.call("project",id=legacy)["rows"][0]["company"],"Far Lantern")
 
+    def test_office_labels_survive_review_backup_and_both_csv_exports(self):
+        run="a"*32
+        phone=route("Company phone","+441632960043",office="London")
+        staged=self.call("stage",rows=[candidate(contacts=[phone])],run={"id":run,"kind":"scan"})
+        lead=self.call("review",id=staged["ids"][0],decision="accept")["lead_id"]
+        self.call("restore",backup=self.call("backup")["backup"])
+        self.assertEqual(self.call("project",id=run)["rows"][0]["contacts"][0]["office"],"London")
+        for output in (self.call("project-export",id=run),self.call("export",ids=[lead])):
+            cells=next(csv.DictReader(io.StringIO(output["csv"].lstrip("\ufeff"))))
+            self.assertEqual(cells["company_phone_offices"],"London office (+441632960043)")
+            self.assertEqual(json.loads(cells["contact_evidence_json"])[0]["office"],"London")
+
     def test_evidence_and_shortlist_survive_restart_and_export(self):
         cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])
         pid=self.accept(name="Jamie Test",role="Producer",role_source_url="https://far-lantern.example/team",

@@ -65,21 +65,26 @@ def website(value):
     return canonical(value)
 
 def contact_evidence(rows):
-    results = []
-    seen = set()
+    grouped = {}
     for row in rows:
         key = row["channel_type"], row["value"].casefold(), row["source_url"]
-        if key in seen:
-            continue
-        seen.add(key)
-        results.append({
-            "type": row["channel_type"], "value": row["value"], "url": row["source_url"],
-            "date": date.today().isoformat(), "status": "Published candidate",
-            "source_type": "Synthetic company website" if demo_sources.is_fixture(row["source_url"]) else row["source_kind"],
-            "scope": row["source_scope"], "excerpt": row.get("excerpt", ""),
-            "format": "Recognised syntax", "ownership": "Published association; review required",
-            "deliverability": "Untested", "permitted_use": "Unassessed",
-        })
+        grouped.setdefault(key, {}).setdefault(row.get("office", "").casefold(), row)
+    results = []
+    for by_office in grouped.values():
+        observations = [row for office, row in by_office.items() if office] or [by_office[""]]
+        for row in observations:
+            evidence = {
+                "type": row["channel_type"], "value": row["value"], "url": row["source_url"],
+                "date": date.today().isoformat(), "status": "Published candidate",
+                "source_type": "Synthetic company website" if demo_sources.is_fixture(row["source_url"]) else row["source_kind"],
+                "scope": row["source_scope"], "excerpt": row.get("excerpt", ""),
+                "format": "Recognised syntax", "ownership": "Published association; review required",
+                "deliverability": "Untested", "permitted_use": "Unassessed",
+            }
+            if row.get("office"):
+                evidence["office"] = row["office"]
+                evidence["source_lines"] = row["source_lines"]
+            results.append(evidence)
     return results
 
 def possible_name(text):

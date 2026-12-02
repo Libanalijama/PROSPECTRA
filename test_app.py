@@ -12,7 +12,7 @@ def page(text,url="https://example-studios.example/contact/"):
     result.feed(text)
     lines,_=result.result()
     return {"company_id":"scan","url":url,"title":"Contact and team","text":"\n".join(f"L{i}: {z}" for i,z in enumerate(lines)),
-            "status":"Read","retrieved_lines":len(lines),"source_ref":""}
+            "status":"Read","retrieved_lines":len(lines),"source_ref":"","contact_context":result.contact_context}
 
 def invoke(path,payload):
     status,content,body=app.dispatch("POST",path,json.dumps(payload).encode())
@@ -70,6 +70,25 @@ class ProspectraTests(unittest.TestCase):
             _,data=invoke("/api/scan",{"site":"example-studios.example"})
         self.assertEqual([(c["type"],c["value"],c["url"]) for c in data["company_contacts"]],
                          [("Company phone","+12125550201",published["url"])])
+
+    def test_company_office_phone_labels_require_each_numbers_own_evidence(self):
+        published=page("""
+        <p>Call us +44 1632 960041</p>
+        <h2><span>Nottingham</span></h2><address>Test Building, Nottingham NG1 1AA</address>
+        <p><a href="https://example-studios.example/map">View on map</a></p><p>+44 1632 960041</p>
+        <h2>Manchester</h2><p>+44 1632 960042</p>
+        <h2>London</h2><address>Test Building, London E1 1AA</address><p>+44 1632 960043</p>
+        <p>Edinburgh branch: +44 1632 960044</p>
+        <h2>Newcastle</h2><address>Outdated footer address in Bristol</address><p>+44 1632 960045</p>
+        """)
+        with patch.object(app,"fetch",return_value=[published]):
+            _,data=invoke("/api/scan",{"site":"example-studios.example"})
+        phones={c["value"]:c for c in data["company_contacts"]}
+        self.assertEqual({value:c.get("office") for value,c in phones.items()},
+                         {"+441632960041":"Nottingham","+441632960042":None,
+                          "+441632960043":"London","+441632960044":"Edinburgh","+441632960045":None})
+        self.assertIn("Nottingham NG1 1AA",phones["+441632960041"]["excerpt"])
+        self.assertEqual(phones["+441632960041"]["url"],published["url"])
 
     def test_registry_uses_key_and_preserves_company_number(self):
         response=io.BytesIO(json.dumps({"items":[{"company_number":"01234567","company_name":"Example Pictures Ltd",

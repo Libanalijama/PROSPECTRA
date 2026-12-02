@@ -25,6 +25,7 @@ AGENT = "PROSPECTRA/1.0"
 RELEVANT = re.compile(r"(?:^|[/_-])(?:contact|enquir(?:e|ies)|get-in-touch|team|staff|people|agents|about|leadership|founders?|who-we-are|management|services|sales|partnerships?|press|commercial|commissioning)(?:[/_-]|$)", re.I)
 EXCLUDE = re.compile(r"privacy|cookie|jobs|career|terms|complaints|log.?in|sign.?in|/(?:news|blog|project|work|portfolio)/", re.I)
 BLOCKS = {"address","article","br","div","dd","dl","dt","footer","h1","h2","h3","h4","h5","header","li","main","p","section","tr","nav","textarea"}
+CONTACT_CONTEXT_TAGS = {"address", "h1", "h2", "h3", "h4", "h5"}
 OMIT = {"script","style","template","noscript","svg"}
 USE_RESTRICTION = re.compile(
     r"\b(?:no (?:scraping|automated (?:collection|access))|(?:do not|must not|may not) "
@@ -40,6 +41,8 @@ class BusinessPage(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.chunks = []
+        self.context_marks = {}
+        self.contact_context = {}
         self.links = []
         self.skip = 0
         self.anchor = None
@@ -59,6 +62,8 @@ class BusinessPage(HTMLParser):
             self.site_name = " ".join((a.get("content") or "").split())[:100]
         if tag in BLOCKS:
             self.chunks.append("\n")
+        if tag in CONTACT_CONTEXT_TAGS:
+            self.context_marks[len(self.chunks)] = tag
         if tag == "a":
             href = (a.get("href") or "").strip()
             if href.lower().startswith(("mailto:", "tel:")):
@@ -101,6 +106,13 @@ class BusinessPage(HTMLParser):
 
     def result(self):
         out = [" ".join(line.split()) for line in "".join(self.chunks).splitlines()]
+        if self.context_marks:
+            numbered = {raw: i for i, raw in enumerate(j for j, text in enumerate(out) if text)}
+            raw = 0
+            for index, chunk in enumerate(self.chunks):
+                if index in self.context_marks and raw in numbered:
+                    self.contact_context[numbered[raw]] = self.context_marks[index]
+                raw += chunk.count("\n")
         return [line for line in out if line], self.links
 
 
@@ -311,6 +323,7 @@ def page_result(item, returned, chart, lines, status):
     return dict(item, url=returned, title=" ".join(lines[:5])[:120] or "Public company page",
                 retrieved_lines=len(lines), total_lines=len(lines), status=status,
                 profiles=chart.profiles, has_contact_form=chart.has_contact_form, site_name=chart.site_name,
+                contact_context=chart.contact_context,
                 text="\n".join(f"L{i}: {line}" for i, line in enumerate(lines)))
 
 

@@ -35,9 +35,9 @@ PROSPECTRA checks the URL and its robots and published access rules before runni
 
 Every completed search or website scan opens as its own project. Lead research uses the buyer profile and location to create a short title, such as **UK Marketing Agencies · CRM & Funnels**. You can enter a custom project name before searching or rename it afterward. Use **Projects** to return to previous searches. **Earlier findings** holds records created before run history was available.
 
-The table shows company, person and role, email, phone and source links. Lead research defaults to published emails and phones when it finds any. Use **Other findings** to see companies with only an enquiry form, profile or company evidence. Open **Review → Research contacts** for a focused website scan. Accept a finding to add it to your lead workspace. Accepted results remain in their original project.
+The table shows company, person and role, email, phone and source links. Company phones show an office label when the source associates the number with an office. Scan an existing site again to look for office labels. Lead research defaults to published emails and phones when it finds any. Use **Other findings** to see companies with only an enquiry form, profile or company evidence. Open **Review → Research contacts** for a focused website scan. Accept a finding to add it to your lead workspace. Accepted results remain in their original project.
 
-Use **Download CSV** inside a project to export its results with their review status and source links. The download includes pending and accepted results with available published evidence, and excludes rejected findings and suppressed contact values. You can open the UTF-8 CSV in Excel or Numbers. Shortlist export is available separately.
+Use **Download CSV** inside a project to export its results with their review status and source links. The `company_phone_offices` column pairs source-backed office labels with their numbers. The download includes pending and accepted results with available published evidence, and excludes rejected findings and suppressed contact values. You can open the UTF-8 CSV in Excel or Numbers. Shortlist export is available separately.
 
 ## Your workspace
 

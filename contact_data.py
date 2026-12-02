@@ -20,7 +20,7 @@ SOURCE_IDS = ("source_id", "source_record_ids", "company_id", "person_id", "rela
 META = ("company", "name", "role", "website", "sector", "location", "registry_number", "source",
         "source_url", "role_source_url", "observed", "relationship", "relationship_status", "permitted_use")
 CSV_COLUMNS = ["lead_id", "company", "name", "role", "website", "location", "sector", "registry_number",
-               "company_email", "company_phone", "named_work_email", "direct_business_phone", "unconfirmed_phone",
+               "company_email", "company_phone", "company_phone_offices", "named_work_email", "direct_business_phone", "unconfirmed_phone",
                "business_form", "linkedin", "source_url", "contact_evidence_json", "role_claims_json",
                "source_ids_json", "role_status", "unconfirmed_business_email", "record_sources_json"]
 
@@ -130,11 +130,14 @@ def normalized_contact(raw, row, suppressed):
         t="Unconfirmed phone"
     ownership=clean(c.get("ownership") or c.get("ownership_status")) if public else ""
     scope="company" if t in COMPANY_CHANNELS else "person" if row["name"] else "unconfirmed"
-    return dict(type=t,value=value,url=url,date=clean(c.get("date") or row["observed"],32),status=status if public else "Supplied; unconfirmed",
+    evidence = dict(type=t,value=value,url=url,date=clean(c.get("date") or row["observed"],32),status=status if public else "Supplied; unconfirmed",
         source_type=clean(c.get("source_type") or row["source"]),scope=scope,format="Valid syntax",
         ownership=ownership or ("Published attribution" if public else "Unconfirmed"),
         deliverability="Unchecked",permitted_use=clean(c.get("permitted_use") or row.get("permitted_use")) or "Unassessed",
         excerpt=clean(c.get("excerpt"),500),source_ref=clean(c.get("source_ref")),source_lines=clean(c.get("source_lines")),licence_scope=clean(c.get("licence_scope")) or "Unassessed")
+    if t=="Company phone" and public and (office := " ".join(clean(c.get("office"),45).split())):
+        evidence["office"] = office
+    return evidence
 
 FIT_LABELS = {"Industry", "Location", "Buyer role", "Buyer workflow", "Buying signal"}
 
@@ -301,6 +304,10 @@ def safe_cell(value):
     s=str(value)
     return "'"+s if re.search(r"^\s*[=+@'\-]|^[\t\r\n]",s) else s
 
+def phone_office_summary(contacts):
+    return " | ".join(dict.fromkeys(f'{c["office"]} office ({c["value"]})' for c in contacts
+                                  if c["type"]=="Company phone" and c.get("office")))
+
 def export_csv(rows):
     buf=io.StringIO(newline="")
     writer=csv.DictWriter(buf,CSV_COLUMNS,quoting=csv.QUOTE_ALL)
@@ -310,6 +317,7 @@ def export_csv(rows):
             return " | ".join(dict.fromkeys(c["value"] for c in r["contacts"] if c["type"] in types))
         line={k:r.get(k,"") for k in CSV_COLUMNS}
         line.update(lead_id=r["id"],company_email=channels("Company inbox","Department inbox"),company_phone=channels("Company phone"),
+            company_phone_offices=phone_office_summary(r["contacts"]),
             named_work_email=channels("Named work email"),direct_business_phone=channels("Direct business phone"),
             unconfirmed_phone=channels("Unconfirmed phone"),unconfirmed_business_email=channels("Unconfirmed business email"),record_sources_json=json.dumps(r["record_sources"],ensure_ascii=False),business_form=channels("Business form"),linkedin=channels("Professional profile"),
             contact_evidence_json=json.dumps(r["contacts"],ensure_ascii=False),role_claims_json=json.dumps(r["claims"],ensure_ascii=False),
@@ -320,7 +328,7 @@ def export_csv(rows):
 
 def export_project_csv(rows):
     fields = ("company", "name", "role", "website", "location", "sector", "review_status",
-              "company_email", "named_work_email", "company_phone", "direct_business_phone",
+              "company_email", "named_work_email", "company_phone", "company_phone_offices", "direct_business_phone",
               "business_form", "linkedin", "source_url", "email_sources", "phone_sources", "contact_evidence_json")
     buf = io.StringIO(newline="")
     writer = csv.DictWriter(buf, fields, quoting=csv.QUOTE_ALL)
@@ -334,12 +342,13 @@ def export_project_csv(rows):
         line = {key: row.get(key, "") for key in fields}
         line.update(review_status=row["decision"], company_email=join("value", "Company inbox", "Department inbox"),
                     named_work_email=join("value", "Named work email"), company_phone=join("value", "Company phone"),
+                    company_phone_offices=phone_office_summary(contacts),
                     direct_business_phone=join("value", "Direct business phone"),
                     business_form=join("value", "Business form"), linkedin=join("value", "Professional profile"),
                     email_sources=join("url", "Company inbox", "Department inbox", "Named work email"),
                     phone_sources=join("url", "Company phone", "Direct business phone"),
                     contact_evidence_json=json.dumps([
-                        {key:c[key] for key in ("type","value","url","date","status")} for c in contacts
+                        {key:c[key] for key in ("type","value","url","date","status","office") if key in c} for c in contacts
                     ], ensure_ascii=False))
         writer.writerow({key: safe_cell(value) for key, value in line.items()})
     return "\ufeff" + buf.getvalue()
