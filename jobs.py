@@ -79,10 +79,21 @@ class ResearchJobs:
             if len(self.items) >= 128:
                 oldest = next(k for k, v in self.items.items() if v["status"] in ("complete", "failed"))
                 self.items.pop(oldest)
-            job = {"id": job_id, "kind": kind, "status": "queued", "pages": [], "count": 0}
+            job = {"id": job_id, "kind": kind, "status": "queued", "pages": [], "count": 0, "checkpoints":0}
             self.items[(workspace, job_id)] = job
 
+        def stage(rows, result, append=False):
+            return store.call("stage", {"rows":rows,"run":{"id":job_id,"kind":kind,"append":append,
+                              "title":project_title(kind,payload,result.get("project_title")),
+                              "summary":result.get("summary","")}})
+
         def progress(page):
+            if "checkpoint" in page:
+                saved=stage(page["checkpoint"],page,append=True)
+                with self.lock:
+                    job["checkpoints"]+=1
+                    job["count"]+=saved["count"]
+                    job["pending_count"]=saved["pending_count"]
             with self.lock:
                 if "plan" in page:
                     job["plan"] = page["plan"]
@@ -90,6 +101,8 @@ class ResearchJobs:
                     job["stats"] = page["stats"]
                 if page.get("status"):
                     job["pages"].append({"url": page.get("url", ""), "status": page["status"]})
+                    if len(job["pages"])>350:
+                        del job["pages"][0]
 
         def run():
             with self.lock:
@@ -104,11 +117,11 @@ class ResearchJobs:
                 else:
                     result = action(payload)
                     rows = result["items"]
-                pages = self.get(workspace, job_id)["pages"] if result.get("use_progress_pages") else result.get("pages", [])
-                staged = store.call("stage", {"rows": rows, "run": {"id": job_id, "kind": kind,
-                                                                "title": project_title(kind, payload, result.get("project_title")),
-                                                                "summary": result.get("summary", "")}})
-                count = staged["count"]
+                current = self.get(workspace, job_id)
+                pages = current["pages"] if result.get("use_progress_pages") else result.get("pages", [])
+                streamed = current["checkpoints"]>0
+                staged = stage([] if streamed else rows,result,append=streamed)
+                count = current["count"]+staged["count"]
                 pending_count = staged["pending_count"]
                 summary = f"{count} new review item{'s' if count != 1 else ''}."
                 if pending_count and pending_count!=count:

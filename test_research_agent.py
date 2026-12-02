@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from research_agent import discovery_queries, plan_for, qualify_company, research
+from web_discovery import DiscoveryError
 from workspace import Workspace
 
 STUDIO = "https://sample-studio.example/"
@@ -144,6 +145,53 @@ class ResearchAgentTest(unittest.TestCase):
         self.assertEqual(row["location"],"United Kingdom")
         location=next(m for m in row["research_fit"]["matches"] if m["criterion"]=="Location")
         self.assertEqual(location["url"],OTHER+"contact/")
+
+    @patch("research_agent.generate_terms", return_value={})
+    @patch("research_agent.search_companies")
+    def test_broad_search_keeps_expanding_and_checks_each_site_once(self, search, _):
+        calls=[]
+        def discover_web(query, limit):
+            start=len(calls)*9
+            calls.append(query)
+            self.assertEqual(limit,50)
+            return [dict(ITEM,website=f"https://studio-{i}.example/",company=f"Studio {i}",
+                         sector="",location="",source="Firecrawl web search",source_url=f"https://studio-{i}.example/")
+                    for i in range(max(0,start-1),start+9)]
+        search.side_effect=discover_web
+
+        def scan(payload, **kwargs):
+            url=payload["site"]
+            return {"company":payload["company"],"people":[],
+                    "company_contacts":[{"type":"Company inbox","value":"hello@"+url.split("/")[2],
+                                         "url":url+"contact","status":"Published candidate"}],
+                    "observations":[{"url":url,"text":"We are a digital content production studio."},
+                                    {"url":url+"contact","text":"Test Building, Bristol BS1 1AA","address":True}]}
+
+        checked=Mock(side_effect=scan)
+        events=[]
+        result=research({"product":"Editing tools","industry":"digital media creation","location":"UK",
+                         "discovery":"web","max_sites":300},events.append,Mock(),lambda _:{"items":[]},checked,False)
+        self.assertGreater(len(calls),3)
+        self.assertTrue(any("manchester" in q for q in calls))
+        self.assertEqual(checked.call_count,300)
+        self.assertEqual(len({c.args[0]["site"] for c in checked.call_args_list}),300)
+        self.assertEqual(result["stats"]["outreach"],300)
+        self.assertIn("Website limit reached.",result["summary"])
+        checkpoints=[event["checkpoint"] for event in events if "checkpoint" in event]
+        self.assertGreater(len(checkpoints),1)
+        self.assertEqual(sum(map(len,checkpoints)),300)
+
+    @patch("research_agent.generate_terms", return_value={})
+    @patch("research_agent.search_companies")
+    def test_available_candidates_are_checked_when_search_stops_early(self, search, _):
+        search.side_effect=[[ITEM],DiscoveryError("Web search rate limited.")]
+        scan=Mock(return_value={"company":ITEM["company"],"people":[],"company_contacts":[],
+                                "observations":[],"pages":[{"status":"Read"}]})
+        result=research(dict(BRIEF,discovery="web",url="",max_sites=200),lambda _:None,Mock(),
+                        lambda _:{"items":[]},scan,False)
+        self.assertEqual(result["stats"]["checked"],1)
+        self.assertEqual(result["stats"]["queries"],1)
+        self.assertIn("Web search rate limited",result["summary"])
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ def search_catalog(payload):
     return {"items": items, "source": "UK public website guide"}
 
 
-def animation_directory(payload, collector, validate_site):
+def animation_directory(payload, collector, validate_site, limit=40):
     """Read the openly licensed directory and retain company metadata only."""
     final, raw = collector.json_document(ANIMATION_DATA, {"animstudios.org"})
     data = json.loads(raw)
@@ -79,6 +79,6 @@ def animation_directory(payload, collector, validate_site):
         items.append({"company": name.strip(), "website": site, "location": location, "sector": sector,
                       "registry_number": "", "source": ANIMATION_ATTRIBUTION, "source_url": ANIMATION_DIRECTORY,
                       "status": "Directory listing. Confirm the official website."})
-        if len(items) >= 40:
+        if len(items) >= limit:
             break
     return {"items": items, "source": ANIMATION_ATTRIBUTION, "pages": [{"url": final, "status": "Read licensed directory data"}]}

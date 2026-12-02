@@ -1,5 +1,6 @@
 """Turn a product brief into a bounded, source-backed prospecting run."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import islice
 from pathlib import Path
 import json
 import os
@@ -14,9 +15,11 @@ from jobs import research_project_title, scan_rows
 from source_guide import ANIMATION_DIRECTORY
 from web_discovery import DiscoveryError, editorial_page, public_words, search_companies
 
-SCAN_LIMITS = {10, 20, 40}
-DEFAULT_SCAN_LIMIT = 20
+QUERY_LIMITS = {10: 3, 20: 6, 40: 9, 100: 18, 200: 30, 300: 42}
+DEFAULT_SCAN_LIMIT = 100
 MAX_SCANS_AT_ONCE = 4
+QUERIES_PER_BATCH = 3
+SITES_PER_CHECKPOINT = 12
 UK_CITIES = ("london", "manchester", "bristol", "birmingham", "leeds", "glasgow", "edinburgh",
              "cardiff", "belfast", "nottingham", "brighton", "liverpool", "sheffield", "newcastle", "reading",
              "cambridge", "oxford", "southampton", "leicester", "york", "bath", "norwich", "derby")
@@ -26,6 +29,12 @@ INDUSTRY_ALIASES = {
     "marketing": ("marketing agency", "digital marketing", "marketing services", "marketing consultancy",
                   "marketing automation agency", "email marketing", "lead generation agency", "performance marketing"),
 }
+EQUIVALENT_INDUSTRIES = (
+    ("digital media creation", "digital content creation", "digital media production",
+     "digital content production", "digital content agency", "content creation agency"),
+    ("social media management", "social media management agency", "social media marketing agency", "social media agency"),
+    ("video production", "video production company", "video production agency"),
+)
 LEADERSHIP_ROLES = ("founder", "co founder", "owner", "managing director", "chief executive", "ceo",
                     "head of marketing", "marketing director", "head of growth")
 MARKETING_WORKFLOWS = ("crm setup", "crm integration", "crm automation", "marketing automation",
@@ -137,6 +146,8 @@ def plan_for(payload):
         industry = terms("", suggestions.get("industries"))
     if not industry and "animation" in brief["product"].casefold():
         industry = ["animation"]
+    industry = list(dict.fromkeys(industry + [alias for equivalents in EQUIVALENT_INDUSTRIES
+                    if set(industry).intersection(equivalents) for alias in equivalents]))
     location = terms(brief["location"], [])
     if any(location) and location[0] in COUNTRY_UK[:2]:
         location = list(COUNTRY_UK)
@@ -280,7 +291,7 @@ def candidate_sites(items):
             yield dict(item, website=url)
 
 
-def discovery_queries(plan):
+def discovery_queries(plan, limit=3):
     industries = plan["industry"][:3]
     geography = "UK" if plan["location"] == list(COUNTRY_UK) else " ".join(plan["location"][:1])
     specified = plan.get("requested_industry", [])
@@ -296,46 +307,87 @@ def discovery_queries(plan):
                   for i,label in enumerate(industries)]
         if not topics:
             topics = list(plan["workflow"][:2] or plan["role"][:2])
-    return list(dict.fromkeys(public_words(f"{topic} {geography}") for topic in topics if topic))[:3]
+    def query(topic, place=geography):
+        # Preserve geographic terms within the provider's query word budget.
+        place_words = public_words(place).split()[:5]
+        return " ".join(public_words(topic).split()[:12-len(place_words)]+place_words)
+
+    base = [query(topic) for topic in topics if topic]
+    if limit<=3:
+        return list(dict.fromkeys(base))[:limit]
+
+    audience = list(dict.fromkeys([*specified, *plan["industry"], *plan.get("search_industries",[])]))
+    if not audience:
+        audience = (plan["workflow"] or plan["role"] or plan["signal"])[:4]
+    if not audience:
+        return base
+    qualifiers = list(dict.fromkeys([*plan.get("search_workflows",[]), *plan["workflow"], "company", "agency", "services",
+                                    "business enquiries", "portfolio", "team", "contact"]))
+    additional = [query(topic) for topic in audience]
+    region_queries = []
+    if geography=="UK":
+        for i,city in enumerate(UK_CITIES):
+            topic = audience[i % len(audience)]
+            region_queries.append(query(topic,f"{city} UK"))
+            useful_qualifier = qualifiers[i % len(qualifiers)]
+            region_queries.append(query(f"{topic} {useful_qualifier}",f"{city} UK"))
+    qualified = [query(f"{topic} {qualifier}") for qualifier in qualifiers for topic in audience
+                 if not match(topic,(qualifier,))]
+    # Reserve early slots for both alternate buyer terms and regional searches.
+    return list(dict.fromkeys(base + additional[:3] + region_queries[:12] + additional[3:] +
+                              qualified[:12] + region_queries[12:] + qualified[12:]))[:limit]
 
 
-def collect_candidates(payload, plan, guide, discover, progress, max_sites):
+def candidate_batches(payload, plan, guide, discover, progress, max_sites):
     directory = clean(payload.get("url"), 2000)
     items = guide({})["items"]
-    search_summary = "UK guide and directories"
-    if payload.get("discovery") == "web":
-        queries = discovery_queries(plan)
-        if not queries:
-            raise DiscoveryError("Enter a target industry or a buyer role to guide the web search.")
-        discovered = []
-        successful = 0
-        for query in queries:
-            try:
-                discovered.extend(search_companies(query, min(20, max(10, max_sites))))
-                successful += 1
-            except DiscoveryError as exc:
-                if not successful:
-                    raise
-                progress({"status": str(exc) + " Using the web results already retrieved."})
-                break
-        items = items + discovered
-        search_summary = f"Firecrawl web search · {successful} {'query' if successful == 1 else 'queries'}"
-        progress({"status": f"{search_summary} · {len(discovered)} company-site candidates before deduplication"})
     if directory or (payload.get("discovery") != "web" and match("Animation studio", plan["industry"])):
         try:
             location = clean(payload.get("location"), 100)
             if location.casefold() == "uk":
                 location = "United Kingdom"
-            source = discover({"url": directory or ANIMATION_DIRECTORY, "location": location})
+            source = discover({"url":directory or ANIMATION_DIRECTORY,"location":location,"limit":max_sites})
             items = source["items"] + items if payload.get("discovery") == "web" else (source["items"] if directory else items + source["items"])
             progress({"url": directory or ANIMATION_DIRECTORY, "status": f'Found {len(source["items"])} directory candidates'})
         except Exception as exc:
             if not isinstance(exc,(ValueError,OSError)) and not hasattr(exc,"status"):
                 raise
             progress({"status": str(exc)[:180] or "Directory unavailable"})
-    sites = list(candidate_sites(items))
-    ordered = sorted(sites, key=lambda item: candidate_score(item, plan) + (1 if item.get("search_hint") else 0), reverse=True)
-    return ordered[:max_sites], len(sites), search_summary
+    web = payload.get("discovery") == "web"
+    api_key = clean(payload.get("firecrawl_key") or os.environ.get("PROSPECTRA_FIRECRAWL_API_KEY"),400) if web else ""
+    if api_key and not re.fullmatch(r"fc-[a-zA-Z0-9_-]{8,256}",api_key):
+        raise ValueError("Enter a valid Firecrawl API key in Search options.")
+    queries = discovery_queries(plan,QUERY_LIMITS[max_sites]) if web else []
+    if web and not queries:
+        raise DiscoveryError("Enter a target industry or a buyer role to guide the web search.")
+    seen = set()
+    source = iter(queries)
+    successes = 0
+    size = min(50,max(10,max_sites//3)) if max_sites>40 else min(20,max(10,max_sites))
+    for _ in range(0,max(len(queries),1),QUERIES_PER_BATCH):
+        error = ""
+        for query in islice(source,QUERIES_PER_BATCH):
+            progress({"status":f"Searching public websites · query {successes+1} of up to {len(queries)}"})
+            try:
+                found = search_companies(query,size,api_key) if api_key else search_companies(query,size)
+                items.extend(found)
+                successes+=1
+            except DiscoveryError as exc:
+                error = str(exc)
+                progress({"status":error})
+                break
+        sites = []
+        for item in candidate_sites(items):
+            host = urlsplit(item["website"]).hostname.removeprefix("www.")
+            if host not in seen:
+                seen.add(host)
+                sites.append(item)
+        sites.sort(key=lambda item:candidate_score(item,plan)+bool(item.get("search_hint")),reverse=True)
+        summary = f"Firecrawl web search · {successes} {'query' if successes==1 else 'queries'}" if web else "UK guide and directories"
+        yield sites, len(seen), successes, summary, error
+        items = []
+        if error:
+            break
 
 
 def qualify_company(item, result, plan, request):
@@ -377,10 +429,10 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
     try:
         max_sites = int(payload.get("max_sites", DEFAULT_SCAN_LIMIT))
     except (ValueError, TypeError):
-        raise ValueError("Choose 10, 20 or 40 websites.") from None
-    if max_sites not in SCAN_LIMITS:
-        raise ValueError("Choose 10, 20 or 40 websites.")
-    sites, discovered, search_summary = collect_candidates(payload, plan, guide, discover, progress, max_sites)
+        raise ValueError("Choose a supported website limit.") from None
+    if max_sites not in QUERY_LIMITS:
+        raise ValueError("Choose a supported website limit.")
+    title = research_project_title(plan)
 
     def check(item):
         website = item["website"]
@@ -393,21 +445,54 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
             if not isinstance(exc,(ValueError,OSError)) and not hasattr(exc,"status"):
                 raise
             progress({"url": website, "status": "Company site could not be researched"})
-            return []
-        return qualify_company(item, result, plan, request)
+            return [], False
+        pages = result.get("pages")
+        readable = pages is None or any(page["status"] in {"Read","Read with Firecrawl Local"} for page in pages)
+        return qualify_company(item, result, plan, request), readable
 
     rows = []
+    stats = dict(checked=0,budget=max_sites,discovered=0,queries=0,outreach=0,unreadable=0,matched=0,companies=0,people=0)
+    search_summary = ""
+    warning = ""
+
+    def summary():
+        return (f'{search_summary}. Checked {stats["checked"]} of {stats["discovered"]} company sites. '
+                f'{stats["unreadable"]} with no readable pages. {stats["matched"]} matched companies. '
+                f'{stats["outreach"]} outreach leads and {len(rows)-stats["outreach"]} research findings.')
+
     with ThreadPoolExecutor(max_workers=MAX_SCANS_AT_ONCE) as pool:
-        completed = [pool.submit(check,item) for item in sites]
-        for n, task in enumerate(as_completed(completed), start=1):
-            rows.extend(task.result())
-            progress({"stats": {"checked": n, "total": len(sites), "discovered": discovered}})
-    rows.sort(key=lambda r: (not outreach_contacts(r), -r["research_fit"]["score"], r["company"].casefold(),
-                             bool(r.get("name")), r.get("name", "")))
-    with_contact = sum(bool(outreach_contacts(row)) for row in rows)
-    stats = {"checked":len(sites), "total":len(sites), "discovered":discovered,
-             "companies":sum(not r.get("name") for r in rows), "people":sum(bool(r.get("name")) for r in rows)}
-    summary = (f'{search_summary}. Checked {stats["checked"]} of {discovered} company sites. '
-               f'{with_contact} outreach leads and {len(rows)-with_contact} research findings.')
-    return {"items": rows, "use_progress_pages": True, "summary": summary, "stats": stats,
-            "project_title": research_project_title(plan)}
+        for sites, discovered, queries, search_summary, warning in candidate_batches(payload,plan,guide,discover,progress,max_sites):
+            stats.update(discovered=discovered,queries=queries)
+            sites = sites[:max_sites-stats["checked"]]
+            progress({"stats":dict(stats)})
+            for offset in range(0,len(sites),SITES_PER_CHECKPOINT):
+                completed = [pool.submit(check,item) for item in sites[offset:offset+SITES_PER_CHECKPOINT]]
+                checkpoint = []
+                for task in as_completed(completed):
+                    found, readable = task.result()
+                    rows.extend(found)
+                    checkpoint.extend(found)
+                    stats["checked"] += 1
+                    stats["unreadable"] += not readable
+                    stats["matched"] += bool(found)
+                    stats["outreach"] += sum(bool(outreach_contacts(row)) for row in found)
+                    stats["companies"] += sum(not row.get("name") for row in found)
+                    stats["people"] += sum(bool(row.get("name")) for row in found)
+                    progress({"stats":dict(stats)})
+                if checkpoint:
+                    progress({"checkpoint":sorted(checkpoint,key=result_order),"project_title":title,"summary":summary()})
+            if stats["checked"]==max_sites:
+                break
+    if warning:
+        ending = warning
+    elif stats["checked"]==max_sites:
+        ending = "Website limit reached."
+    else:
+        ending = "Search queries exhausted." if stats["queries"] else "Source list exhausted."
+    return {"items":sorted(rows,key=result_order),"use_progress_pages":True,"summary":f"{summary()} {ending}",
+            "stats":stats,"project_title":title}
+
+
+def result_order(row):
+    return (not outreach_contacts(row), -row["research_fit"]["score"], row["company"].casefold(),
+            bool(row.get("name")), row.get("name",""))

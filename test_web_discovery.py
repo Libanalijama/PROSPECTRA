@@ -21,10 +21,24 @@ class WebDiscoveryTests(unittest.TestCase):
         connection.assert_called_once_with("api.firecrawl.dev",timeout=25)
         method,path,body,headers=client.request.call_args.args
         self.assertEqual((method,path),("POST","/v2/search"))
-        self.assertEqual(json.loads(body),{"query":"animation studio UK","limit":20})
+        self.assertEqual(json.loads(body),{"query":"animation studio UK","limit":40})
         self.assertNotIn("Authorization",headers)
         self.assertEqual(rows[0]["website"],"https://example-studio.example/")
         client.close.assert_called_once()
+
+    @patch("web_discovery.executable", return_value=Path("/test/firecrawl-local"))
+    @patch("web_discovery.HTTPSConnection")
+    def test_account_key_goes_only_to_the_search_endpoint(self, connection, binary):
+        client=connection.return_value
+        response=client.getresponse.return_value
+        response.status=200
+        response.read.return_value=b'{"success":true,"data":{"web":[]}}'
+        self.assertEqual(search_companies("studio UK",150,"fc-testkey000"),[])
+        method,path,body,headers=client.request.call_args.args
+        self.assertEqual((method,path),("POST","/v2/search"))
+        self.assertEqual(json.loads(body),{"query":"studio UK","limit":100})
+        self.assertEqual(headers["Authorization"],"Bearer fc-testkey000")
+        connection.assert_called_once_with("api.firecrawl.dev",timeout=25)
 
     @patch("web_discovery.executable", return_value=Path("/test/firecrawl-local"))
     @patch("web_discovery.run_json")

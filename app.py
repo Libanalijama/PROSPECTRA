@@ -286,7 +286,7 @@ class Directory(HTMLParser):
             self.links.append((href," ".join(" ".join(pieces).split())))
             self.current=None
 
-def directory_links(parser,source):
+def directory_links(parser,source,limit=40):
     home=reg(urlsplit(source).hostname)
     selected={}
     for dest,label in parser.links:
@@ -299,11 +299,17 @@ def directory_links(parser,source):
         if re.search(r"^(?:visit(?: website)?|website|learn more|read more|here|click here|privacy|follows? us|contact|directions|book now|register|sponsor|partner|view (?:more|details))\b",label,re.I):continue
         selected[host]={"company":label,"website":url,"location":"","sector":"","registry_number":"",
             "source":"Public directory","source_url":source,"status":"Review before importing"}
-        if len(selected)>=40:break
+        if len(selected)>=limit:break
     return list(selected.values())
 
 def discover_directory(payload):
     url=website(payload.get("url"))
+    try:
+        limit=int(payload.get("limit",40))
+    except (ValueError,TypeError):
+        raise ServiceError("Enter a directory limit between 1 and 300.") from None
+    if not 1<=limit<=300:
+        raise ServiceError("Enter a directory limit between 1 and 300.")
     domains={reg(urlsplit(url).hostname)}
     if url == ANIMATION_DIRECTORY:
         def validate_site(value):
@@ -315,7 +321,7 @@ def discover_directory(payload):
                 raise ValueError("Use an official company website.")
             return site
         try:
-            return animation_directory(payload, Collector(), validate_site)
+            return animation_directory(payload, Collector(), validate_site, limit)
         except (OSError, ValueError, LookupError, http.client.HTTPException) as exc:
             raise ServiceError("Animation directory unavailable. " + failure_message(exc), 422) from None
     try:
@@ -324,7 +330,7 @@ def discover_directory(payload):
         parser.feed(html)
     except (OSError, ValueError, LookupError, http.client.HTTPException) as exc:
         raise ServiceError("Directory unavailable. " + failure_message(exc), 422) from None
-    results = directory_links(parser, final_url)
+    results = directory_links(parser,final_url,limit)
     if demo_sources.is_fixture(url):
         for item in results:
             item.update(sector="Film & TV", location="Bristol, UK", source="Synthetic directory")

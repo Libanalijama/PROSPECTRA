@@ -47,14 +47,21 @@ def company_title(title, host):
     return match or host.removeprefix("www.")
 
 
-def cloud_search(query, limit):
+def cloud_search(query, limit, api_key=""):
     connection = HTTPSConnection("api.firecrawl.dev",timeout=25)
     try:
         body = json.dumps({"query":query,"limit":limit}).encode()
-        connection.request("POST","/v2/search",body,{"Content-Type":"application/json","User-Agent":"PROSPECTRA/1.3"})
+        headers={"Content-Type":"application/json","User-Agent":"PROSPECTRA/1.4"}
+        if api_key:
+            headers["Authorization"]="Bearer "+api_key
+        connection.request("POST","/v2/search",body,headers)
         response = connection.getresponse()
+        if response.status in {401,403} and api_key:
+            raise DiscoveryError("Firecrawl rejected the API key.")
+        if response.status in {402,429} and api_key:
+            raise DiscoveryError("Firecrawl reached the account's search or credit limit.")
         if response.status in {401,402,403,429}:
-            raise DiscoveryError("Firecrawl web search unavailable. The keyless service may have reached its limit.")
+            raise DiscoveryError("Firecrawl keyless search reached its limit. Add a Firecrawl API key in Search options.")
         if response.status!=200:
             raise DiscoveryError("Firecrawl web search is temporarily unavailable.")
         data = response.read(MAX_RESPONSE_BYTES+1)
@@ -73,13 +80,13 @@ def cli_search(binary, query, limit):
     return {} if code else result
 
 
-def search_companies(query, limit):
+def search_companies(query, limit, api_key=""):
     binary = executable()
-    size = min(limit,20)
+    size = min(limit,100)
     try:
-        result = cli_search(binary, query, size) if binary else cloud_search(query, size)
+        result = cli_search(binary,query,size) if binary and not api_key and size<=20 else cloud_search(query,size,api_key)
         if result.get("success") is not True:
-            raise DiscoveryError("Firecrawl search unavailable. The keyless service may have reached its limit.")
+            raise DiscoveryError("Firecrawl web search is unavailable.")
         hits = result["data"]["web"]
         if not isinstance(hits, list):
             raise ValueError
@@ -91,7 +98,7 @@ def search_companies(query, limit):
         raise DiscoveryError("Firecrawl web search returned an unreadable response.") from None
 
     items = []
-    for hit in hits[:limit]:
+    for hit in hits[:size]:
         if not isinstance(hit, dict) or not isinstance(hit.get("url"), str):
             continue
         url = safe_url(hit["url"])

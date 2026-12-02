@@ -92,6 +92,23 @@ class WorkspaceTests(unittest.TestCase):
         self.call("suppress",value=inbox["value"])
         self.assertNotIn(inbox["value"],self.call("project-export",id=first)["csv"])
 
+    def test_research_checkpoints_append_without_overwriting_review_or_name(self):
+        run="1"*32
+        source=route("Company inbox","studio@far-lantern.example")
+        row=candidate(contacts=[source])
+        details={"id":run,"kind":"research","title":"Original","append":True}
+        first=self.call("stage",rows=[row],run=dict(details,summary="First batch"))
+        self.call("review",id=first["ids"][0],decision="accept")
+        self.call("project-rename",id=run,title="Renamed during search")
+        self.workspace=Workspace(self.path)
+        self.assertEqual(self.call("project-export",id=run)["count"],1)
+        second=self.call("stage",rows=[row,{"company":"Later company"}],run=dict(details,summary="Second batch"))
+        self.assertEqual((second["count"],second["pending_count"]),(1,1))
+        self.call("stage",rows=[],run=dict(details,summary="Finished"))
+        project=self.call("state")["runs"][0]
+        self.assertEqual((project["title"],project["summary"],project["count"]),("Renamed during search","Finished",2))
+        self.assertEqual([r["decision"] for r in self.call("project",id=run)["rows"]],["accepted","pending"])
+
     def test_project_title_upgrade_uses_target_and_preserves_custom_names(self):
         legacy, custom = "a" * 32, "b" * 32
         self.call("stage",rows=[candidate(sector="marketing agency")],

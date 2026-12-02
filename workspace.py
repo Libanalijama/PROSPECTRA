@@ -406,7 +406,8 @@ class Workspace:
             entries=db.execute("""SELECT q.* FROM review_queue q WHERE decision<>'rejected'
                 AND NOT EXISTS (SELECT 1 FROM review_run_items i WHERE i.review_id=q.id) ORDER BY q.rowid""")
         else:
-            if not db.execute("SELECT 1 FROM review_runs WHERE id=?",(run_id,)).fetchone():
+            run=db.execute("SELECT kind FROM review_runs WHERE id=?",(run_id,)).fetchone()
+            if not run:
                 raise ValueError("This search project no longer exists.")
             entries=db.execute("""SELECT q.* FROM review_run_items i JOIN review_queue q ON q.id=i.review_id
                 WHERE i.run_id=? AND q.decision<>'rejected' ORDER BY i.position""",(run_id,))
@@ -422,6 +423,9 @@ class Workspace:
                 row["contacts"]=[contact for contact in row["contacts"] if contact in retained]
             rows.append(dict(row,id=entry["id"],decision=entry["decision"],lead_id=entry["lead_id"],
                              outreach=outreach_contacts(row)))
+        if run_id!="earlier" and run["kind"]=="research":
+            rows.sort(key=lambda row:(not row["outreach"],-(row.get("research_fit") or {}).get("score",0),
+                                      row["company"].casefold(),bool(row["name"]),row["name"].casefold()))
         return rows
 
     def preview(self,db,rows):
@@ -479,9 +483,16 @@ class Workspace:
             summary=clean(run.get("summary"),500)
             title=" ".join(clean(run.get("title"),100).split())
             now=datetime.now(timezone.utc).isoformat(timespec="seconds")
-            db.execute("INSERT INTO review_runs VALUES (?,?,?,?,?)",(run_id,kind,now,summary,title))
-            db.executemany("INSERT INTO review_run_items VALUES (?,?,?)",
-                          ((run_id,qid,index) for index,qid in enumerate(dict.fromkeys(members))))
+            append = run.get("append") is True
+            upsert = " ON CONFLICT(id) DO UPDATE SET summary=excluded.summary" if append else ""
+            db.execute("INSERT INTO review_runs VALUES (?,?,?,?,?)"+upsert,(run_id,kind,now,summary,title))
+            start = db.execute("SELECT coalesce(max(position)+1,0) FROM review_run_items WHERE run_id=?",(run_id,)).fetchone()[0]
+            db.executemany("INSERT OR IGNORE INTO review_run_items VALUES (?,?,?)",
+                          ((run_id,qid,index) for index,qid in enumerate(dict.fromkeys(members),start)))
+            if append:
+                total_pending = db.execute("""SELECT count(*) FROM review_run_items i JOIN review_queue q ON q.id=i.review_id
+                    WHERE i.run_id=? AND q.decision='pending'""",(run_id,)).fetchone()[0]
+                return {"ids":ids,"count":len(ids),"pending_count":total_pending,"run_id":run_id,"skipped":len(rows)-len(ids)}
         if ids:self.event(db,"Review",f"Staged {len(ids)} candidate(s).")
         return {"ids":ids,"count":len(ids),"pending_count":len(set(pending)),"run_id":run_id,"skipped":len(rows)-len(ids)}
 
