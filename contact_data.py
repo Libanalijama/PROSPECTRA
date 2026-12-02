@@ -316,3 +316,30 @@ def export_csv(rows):
             source_ids_json=json.dumps(r["source_ids"],ensure_ascii=False),role_status=r["role_status"])
         writer.writerow({k:safe_cell(v) for k,v in line.items()})
     return "\ufeff"+buf.getvalue()
+
+
+def export_project_csv(rows):
+    fields = ("company", "name", "role", "website", "location", "sector", "review_status",
+              "company_email", "named_work_email", "company_phone", "direct_business_phone",
+              "business_form", "linkedin", "source_url", "email_sources", "phone_sources", "contact_evidence_json")
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fields, quoting=csv.QUOTE_ALL)
+    writer.writeheader()
+    for row in rows:
+        contacts = [c for c in row["contacts"] if c["url"] and c["ownership"] != "Unconfirmed"]
+
+        def join(field, *types):
+            return " | ".join(dict.fromkeys(c[field] for c in contacts if c["type"] in types))
+
+        line = {key: row.get(key, "") for key in fields}
+        line.update(review_status=row["decision"], company_email=join("value", "Company inbox", "Department inbox"),
+                    named_work_email=join("value", "Named work email"), company_phone=join("value", "Company phone"),
+                    direct_business_phone=join("value", "Direct business phone"),
+                    business_form=join("value", "Business form"), linkedin=join("value", "Professional profile"),
+                    email_sources=join("url", "Company inbox", "Department inbox", "Named work email"),
+                    phone_sources=join("url", "Company phone", "Direct business phone"),
+                    contact_evidence_json=json.dumps([
+                        {key:c[key] for key in ("type","value","url","date","status")} for c in contacts
+                    ], ensure_ascii=False))
+        writer.writerow({key: safe_cell(value) for key, value in line.items()})
+    return "\ufeff" + buf.getvalue()

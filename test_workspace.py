@@ -43,21 +43,54 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((result["count"],result["pending_count"]),(1,2))
         self.workspace = Workspace(self.path)
         state = self.call("state")
-        self.assertEqual([r["id"] for r in state["runs"]],[second,first])
+        self.assertEqual([r["id"] for r in state["runs"]],[second,first,"earlier"])
         entries = {r["company"]:r["runs"] for r in state["review"]}
         self.assertEqual(entries["Older example"],{})
         self.assertEqual(entries["Shared example"],{first:0,second:1})
         self.assertEqual(entries["Newest example"],{second:0})
         backup = self.call("backup")["backup"]
-        self.assertEqual(backup["version"],3)
+        self.assertEqual(backup["version"],4)
+        self.call("restore",backup=backup)
+        self.assertEqual(self.call("state")["runs"],state["runs"])
+        backup["version"]=3
+        for run in backup["tables"]["review_runs"]:
+            del run["title"]
         self.call("restore",backup=backup)
         self.assertEqual(self.call("state")["runs"],state["runs"])
         backup["version"]=2
         backup["tables"].pop("review_runs")
         backup["tables"].pop("review_run_items")
         self.call("restore",backup=backup)
-        self.assertFalse(self.call("state")["runs"])
+        self.assertEqual([r["id"] for r in self.call("state")["runs"]],["earlier"])
         self.assertEqual(len(self.call("state")["review"]),3)
+
+    def test_project_csv_tracks_its_own_findings_and_review_decisions(self):
+        first, second = "a" * 32, "b" * 32
+        inbox = route("Company inbox","studio@far-lantern.example")
+        phone = route("Company phone","+442070312700")
+        row = candidate(contacts=[inbox,phone])
+        pending, rejected = self.call("stage",rows=[row,{"company":"Rejected example"}],
+                                      run={"id":first,"kind":"research","title":"First project"})["ids"]
+        self.call("review",id=pending,decision="accept",edits={"contacts":[inbox]})
+        self.call("review",id=rejected,decision="reject")
+        other = candidate(company="Second project only",contacts=[route("Company inbox","info@second.example")])
+        self.call("stage",rows=[row,other],run={"id":second,"kind":"research"})
+        self.call("project-rename",id=first,title="Renamed project")
+        self.workspace=Workspace(self.path)
+
+        first_rows=self.call("project",id=first)["rows"]
+        second_rows=self.call("project",id=second)["rows"]
+        self.assertEqual([row["company"] for row in first_rows],["Far Lantern"])
+        self.assertEqual([row["company"] for row in second_rows],["Far Lantern","Second project only"])
+        self.assertEqual([row["decision"] for row in second_rows],["accepted","pending"])
+        csv_rows=list(csv.DictReader(io.StringIO(self.call("project-export",id=first)["csv"].lstrip("\ufeff"))))
+        self.assertEqual(csv_rows[0]["review_status"],"accepted")
+        self.assertEqual(csv_rows[0]["company_email"],inbox["value"])
+        self.assertEqual(csv_rows[0]["email_sources"],inbox["url"])
+        self.assertEqual(csv_rows[0]["company_phone"],"")
+        self.assertEqual(self.call("state")["runs"][1]["title"],"Renamed project")
+        self.call("suppress",value=inbox["value"])
+        self.assertNotIn(inbox["value"],self.call("project-export",id=first)["csv"])
 
     def test_evidence_and_shortlist_survive_restart_and_export(self):
         cid=self.accept(contacts=[route("Company inbox","studio@far-lantern.example")])

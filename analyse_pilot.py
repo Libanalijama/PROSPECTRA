@@ -19,6 +19,14 @@ IGNORED_LINE = re.compile(r"\[Input:|@example\.|@work\.com|@email\.com|\[Search|
 DIRECT_CUE = re.compile(r"\b(?:direct (?:dial|line|phone|telephone)|mobile|cell)\b",re.I)
 UK_CUE = re.compile(r"London|England|Scotland|Wales|United Kingdom|Kensington|Soho|\bUK\b|Bristol|Cardiff|Manchester|Glasgow|Edinburgh|Belfast",re.I)
 ROUTE_CUE = re.compile(r"\b(?:tel(?:ephone)?|phone|call|switchboard|enquiries|office|contact|london|reception)\b",re.I)
+NANP_PHONE = re.compile(r"(?<![\w+])(?:\+1[2-9]\d{2}[2-9]\d{6}|"
+                        r"(?:\+1[ .-]*)?(?:\([2-9]\d{2}\)[ .-]*|[2-9]\d{2}[ .-]+)"
+                        r"[2-9]\d{2}[ .-]+\d{4})(?!\d)")
+NANP_ADDRESS = re.compile(
+    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|"
+    r"NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\s+\d{5}\b"
+    r"|\b(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s+[A-Z]\d[A-Z] ?\d[A-Z]\d\b"
+)
 FORM_ROLE = re.compile(r"business|general|advertis|commercial|partner|sales|production|commissioning|press|media",re.I)
 FORM_INPUT = re.compile(r"\[Input:|\[Button: ?Submit|\bcontact form\b|\bget in touch form\b|\bcontact sales\b.*?(?:demo|form)",re.I)
 
@@ -48,6 +56,23 @@ def uk_phone(value):
     else:return ""
     if len(digits)!=10 or not re.match(r"[1235789]",digits) or digits.startswith("7700900") or len(set(digits))<4:return ""
     return "+44"+digits
+
+
+def north_american_phone_routes(page, rows, people, source_domain, relevant):
+    north_america = source_domain.endswith((".us", ".ca")) or any(NANP_ADDRESS.search(text) for _, text in rows)
+    for i, (line, text) in enumerate(rows):
+        if IGNORED_LINE.search(text) or PRIVATE_ROUTE.search(text) or PRIVACY_LOCAL.search(text):
+            continue
+        context = " ".join(value for _, value in rows[max(0, i - 2):i + 1])
+        if (DIRECT_CUE.search(text) or re.search(r"\bfax\b", context, re.I)
+                or any(row_contains_name(text, person["full_name"]) for person in people)):
+            continue
+        if not (relevant or ROUTE_CUE.search(context) or re.search(r"speak with|talk to", context, re.I)):
+            continue
+        for match in NANP_PHONE.finditer(text):
+            digits = re.sub(r"\D", "", match.group())[-10:]
+            if (north_america or match.group().startswith("+1")) and not re.fullmatch(r"\d{3}55501\d{2}", digits):
+                yield record(page, "Company phone", "+1" + digits, line, scope="Published company telephone")
 
 def kind_for_inbox(text):
     local=text.split("@")[0].lower()
@@ -176,6 +201,7 @@ def collect(page,people,organisation):
                   and not DIRECT_CUE.search(text)
                   and not any(row_contains_name(text, person["full_name"]) for person in people)):
                 out.append(record(page,"Company phone",phone,n,scope="Published UK office or company telephone"))
+    out.extend(north_american_phone_routes(page, rows, people, source_domain, relevant))
     form_label = any(re.search(r"\b(?:business|enquiry|enquiries|contact|partnership) (?:enquiry )?form\b", t, re.I) for _, t in rows)
     if form_proof and (page.get("has_contact_form") or form_label) and relevant and FORM_ROLE.search(title+" "+path+" "+" ".join(z for _,z in rows[:25])) and not re.search(r"privacy|refund|customer.service|careers|consumer|complaints|becoming.a.client",path):
         out.append(record(page,"Business form",page["url"],form_proof[0],scope="Public business enquiry form; functionality untested"))

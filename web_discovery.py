@@ -17,6 +17,10 @@ NON_COMPANY = {
     "fiverr.com", "upwork.com", "firecrawl.dev",
 }
 LISTING_TITLE = re.compile(r"\b(?:best|top|list of|directory of|companies reviewed|agencies reviewed)\b", re.I)
+EDITORIAL_PATH = re.compile(
+    r"/(?:blogs?|news|resources|insights|guides?|articles)(?:/|$)|/(?:how-to|(?:how|where|why|what)-to|start-a|"
+    r"the-ultimate-guide|a-guide-to)-", re.I)
+EDITORIAL_TITLE = re.compile(r"\b(?:how to|a guide to|the ultimate guide|start a)\b|\bblog\s*$", re.I)
 
 
 class DiscoveryError(ValueError):
@@ -25,6 +29,12 @@ class DiscoveryError(ValueError):
 
 def public_words(value):
     return " ".join(re.findall(r"[\w-]+", value, flags=re.UNICODE)[:12])
+
+
+def editorial_page(url):
+    page = urlsplit(url)
+    first_label = (page.hostname or "").removeprefix("www.").split(".")[0]
+    return first_label in {"blog", "blogs", "news", "insights", "resources"} or bool(EDITORIAL_PATH.search(page.path))
 
 
 def company_title(title, host):
@@ -68,7 +78,7 @@ def search_companies(query, limit):
         title = str(hit.get("title") or "")[:240]
         # Company lists, app vendors and social profiles are not official business sites.
         if (any(host == skip or host.endswith("." + skip) for skip in NON_COMPANY)
-                or LISTING_TITLE.search(title) or re.search(r"/(?:blogs?|news|resources|insights|guides?)/", parsed.path, re.I)
+                or LISTING_TITLE.search(title) or EDITORIAL_TITLE.search(title) or editorial_page(url)
                 or re.search(r"\.[a-z0-9]{2,6}$", parsed.path, re.I)):
             continue
         items.append({

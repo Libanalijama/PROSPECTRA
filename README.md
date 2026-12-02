@@ -9,7 +9,7 @@ Extract the release ZIP and double-click **PROSPECTRA.app** on an Apple Silicon 
 From source, run `./Start\ PROSPECTRA.command` on a Mac with Python 3.10 or later. The source launcher opens the local app in your browser. Run `python3 app.py --port 0` to use a free port.
 
 1. Choose **Open demo** in Discover. The synthetic directory stages Northline Studios.
-2. Choose **Open review queue**, open Northline Studios, and accept the directory finding. The source link opens an offline copy.
+2. Choose **Open project**, open Northline Studios, and accept the directory finding. The source link opens an offline copy.
 3. In the company drawer choose **Scan website**. Accept the company inbox and office number. Review Rowan Vale’s named work email and the team’s published roles.
 4. Save the company or person to the shortlist. Quit and reopen the app, choose **Open demo**, then choose **Export** on the shortlist. The CSV includes source URLs, observed dates, evidence fields and dated role claims.
 
@@ -19,9 +19,11 @@ For live research, choose **Company website**, the **UK source guide**, a permit
 
 In **Discover → Lead research**, describe what you sell and tell PROSPECTRA where to look. Open **Buyer profile** in the job panel to see the industries, roles and ways of working the agent used to find matches. Add an industry, buyer role or buying signal when you have a more specific target. An optional trade directory broadens the candidate set. Choose a website budget of 10, 20, or 40. With **Web search with Firecrawl**, the agent uses up to three web queries to find official sites, then reads candidate pages with the same source checks as a manual scan. The keyless service can rate-limit searches. The UK guide and permitted directories are available as an alternative.
 
-On a Mac with Apple Intelligence available, the bundled planner uses the on-device Apple model to suggest search phrases and role synonyms. For supported marketing-platform briefs, the built-in buyer profile works even when the on-device model is unavailable. For other briefs, enter explicit criteria if the model is unavailable. The product brief stays on the Mac. Firecrawl receives only the general market terms and geography needed for web discovery. Public website requests and page processing run from the Mac. Fit points indicate which criteria had supporting evidence in the pages read. Explicit location and sector criteria require supporting evidence. Marketing-platform research checks for agencies that publish relevant services such as CRM automation or email campaigns. The review drawer shows each contact route once, with its observations grouped beneath it.
+**On this Mac** is the default planner. On compatible Macs it uses Apple Intelligence to suggest search phrases and role synonyms. Supported marketing-platform briefs also have a built-in buyer profile. If the local model is unavailable, other briefs may need explicit criteria. Firecrawl receives the general market terms and geography needed for web discovery. Fit points come from source evidence. Editorial and tutorial pages do not establish buyer fit. Entered location and sector require supporting evidence.
 
-The open-source Firecrawl Local CLI supplies search and supplemental page reads to the app. Its search command uses Firecrawl Cloud. Firecrawl's separate hosted Agent API runs Spark 2. PROSPECTRA handles planning and qualification on the Mac. [Apple on-device model](https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel) · [Firecrawl Agent API](https://docs.firecrawl.dev/features/agent)
+To use your existing ChatGPT sign-in for planning on this Mac, install a current Codex CLI and run `codex login` if `codex login status` shows you're signed out. Reopen PROSPECTRA and choose **Research planner → Codex CLI via ChatGPT** in **Lead research**. Codex receives the product brief and planning criteria. Saved contacts, source pages, project names and the workspace database stay on the Mac. The job panel reports the selected planner or explains when it fell back to local planning. [Codex CLI](https://developers.openai.com/codex/cli) · [Using Codex with a ChatGPT plan](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+
+The open-source Firecrawl Local CLI supplies search and supplemental page reads. Its search command uses Firecrawl Cloud. The Mac app checks company fit, recognises published UK and North American company phone formats and preserves each source. [Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local)
 
 ## Firecrawl Local
 
@@ -29,9 +31,13 @@ The built-in reader works immediately. To enable the free optional reader, insta
 
 PROSPECTRA checks the URL and its robots and published access rules before running Firecrawl on a page. A combined scan allows up to five built-in page reads and three supplemental reads. For reading pages, the subprocess uses public-only mode and disables Firecrawl Cloud. PROSPECTRA passes the approved public URL and reads the returned markup locally. If the second reader fails, the built-in evidence is available. The binary is separate from the Mac release. [Firecrawl Local documentation](https://docs.firecrawl.dev/quickstarts/firecrawl-local) · [Firecrawl repository licence](https://github.com/firecrawl/firecrawl/blob/main/LICENSE)
 
-## Review a research run
+## Open a search project
 
-The review table opens on the latest run. Use **Search run** to open an older run or the **Earlier findings** from older releases. Use **Show** to select named people or rows with an email or phone. The table displays company and person separately, with labelled contact values and source links. Missing values are blank. Enquiry forms are linked from the Sources column. A new run does not erase earlier work.
+Every completed search or website scan opens as its own project. Use **Projects** to return to previous searches. A project has its own table and can be renamed. **Earlier findings** holds records created before run history was available.
+
+The table shows company, person and role, email, phone and source links. Lead research defaults to published emails and phones when it finds any. Use **Other findings** to see companies with only an enquiry form, profile or company evidence. Open **Review → Research contacts** for a focused website scan. Accept a finding to add it to your lead workspace. Accepted results remain in their original project.
+
+Use **Download CSV** inside a project to export its results with their review status and source links. The download includes pending and accepted results with available published evidence, and excludes rejected findings and suppressed contact values. You can open the UTF-8 CSV in Excel or Numbers. Shortlist export is available separately.
 
 ## Your workspace
 

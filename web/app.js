@@ -1,12 +1,13 @@
 "use strict";
 
 const $ = selector => document.querySelector(selector);
-const VIEWS = {discover:"Discover",review:"Review queue",finder:"Lead finder",saved:"Shortlist",settings:"Settings"};
+const VIEWS = {discover:"Discover",review:"Projects",finder:"Lead finder",saved:"Shortlist",settings:"Settings"};
 const MODES = {research:"Lead research",catalog:"UK source guide",scan:"Company website",directory:"Directory",registry:"UK register"};
 const ANIMATION_DIRECTORY = "https://animstudios.org/";
 const DEMO_DIRECTORY = "https://directory.prospectra.example/members";
 const PAGE_SIZE = 30;
 const CHANNELS = ["Company inbox","Department inbox","Company phone","Named work email","Direct business phone","Unconfirmed business email","Unconfirmed phone","Business form","Professional profile"];
+const OUTREACH_CHANNELS = new Set(["Company inbox","Department inbox","Company phone","Named work email","Direct business phone"]);
 const ICONS = {
   discover:'<circle cx="12" cy="12" r="9"/><path d="m16.4 7.6-2.8 6-6 2.8 2.8-6z"/>',
   review:'<path d="m3 13 3-7h12l3 7v5H3z"/><path d="M3 13h5l1.5 2h5L16 13h5"/>',
@@ -62,12 +63,13 @@ function dateLabel(value){
   const date=new Date(value.length===10?value+"T12:00:00":value);
   return isNaN(date.getTime())?value:date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
 }
-let view=Object.hasOwn(VIEWS,location.hash.slice(1))?location.hash.slice(1):"discover";
+const route=()=>location.hash.slice(1).split("/");
+let view=Object.hasOwn(VIEWS,route()[0])?route()[0]:"discover";
 let demo=sessionStorage.getItem("prospectra.mode")==="demo";
 let state={leads:[],review:[],runs:[],history:[]};
-let reviewRun="latest", reviewContactFilter="all";
-let ready=false,mode="research",liveJob=null,jobBusy=false,epoch=0,toastTimer,registryConfigured=false,firecrawlAvailable=false;
-let importCSV="",restoreBackup=null,activeDrawer=null;
+let projectId=view==="review"?route()[1]||"":"", projectRows=null, reviewContactFilter="";
+let ready=false,mode="research",liveJob=null,jobBusy=false,epoch=0,toastTimer,registryConfigured=false,firecrawlAvailable=false,codexAvailable=false;
+let importCSV="",importTitle="",restoreBackup=null,activeDrawer=null;
 let filters={},selected=new Set(),page=0;
 let searchScope="working";
 const searchParams={research:{},catalog:{},scan:{},directory:{},registry:{}};
@@ -83,7 +85,16 @@ async function api(path,payload){
   return data;
 }
 const action=(name,payload)=>api("workspace/"+name,payload);
-async function refresh(){const token=epoch;const update=await api("workspace");if(token!==epoch)return;state=update;ready=true;render();}
+async function refresh(){
+  const token=epoch,update=await api("workspace");
+  if(token!==epoch)return;
+  state=update;ready=true;
+  if(view==="review"&&projectId){
+    if(state.runs.some(run=>run.id===projectId)){await loadProject(projectId);return;}
+    projectId="";projectRows=null;navigate("review");return;
+  }
+  render();
+}
 function notice(message,error=false){
   if(error&&$("#modal").open){let el=$("#modal .modal-error");if(el){el.textContent=message;el.scrollIntoView({block:"nearest"});return;}}
   const el=$("#toast");el.textContent=message;el.classList.add("visible");clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove("visible"),error?9000:4200);
@@ -93,11 +104,12 @@ function navigate(dest){
   const changed=dest!==view;
   view=dest;page=0;selected.clear();
   if(changed)window.scrollTo(0,0);
-  if(location.hash.slice(1)!==dest)history.replaceState(null,"","#"+dest);
+  const hash=dest+(dest==="review"&&projectId?"/"+projectId:"");
+  if(location.hash.slice(1)!==hash)history.replaceState(null,"","#"+hash);
   render();
 }
 function syncShell(){
-  $("#primary-nav").innerHTML=["discover","review","finder","saved"].map(key=>`<button class="nav" data-view="${key}">${icon(key)}<span>${VIEWS[key]}</span>${key==="review"||key==="saved"?`<span class="count">${key==="review"?reviewRows().length:state.leads.filter(r=>r.saved).length}</span>`:""}</button>`).join("");
+  $("#primary-nav").innerHTML=["discover","review","finder","saved"].map(key=>`<button class="nav" data-view="${key}">${icon(key)}<span>${VIEWS[key]}</span>${key==="review"||key==="saved"?`<span class="count">${key==="review"?state.runs.length:state.leads.filter(r=>r.saved).length}</span>`:""}</button>`).join("");
   document.querySelectorAll(".nav[data-view]").forEach(el=>{const active=view===el.dataset.view;el.classList.toggle("active",active);if(active)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");});
   $("#crumb").textContent=VIEWS[view];
   $("#workspace-name").textContent=demo?"Demo workspace":"Private workspace";
@@ -129,10 +141,12 @@ function discoverForm(){
     fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
       field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+field("Location","location",values.location,"e.g. United Kingdom")+
       field("Decision-maker role (optional)","role",values.role,"Inferred from your brief")+field("Buying signal (optional)","signals",values.signals,"e.g. Hiring a CRM specialist")+
+      field("Project name (optional)","title",values.title,"e.g. UK CRM agencies",{wide:true})+
       field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true})+
       `<label class="field">Discovery source<select name="discovery">${option("web","Web search with Firecrawl",values.discovery||(firecrawlAvailable?"web":"local"))}${option("local","UK guide and directories",values.discovery||(firecrawlAvailable?"web":"local"))}</select></label>
-      <label class="field">Websites to check<select name="max_sites">${[10,20,40].map(n=>option(String(n),`Up to ${n}`,values.max_sites||"20")).join("")}</select></label>`;
-    help="Web search sends general market keywords to Firecrawl. Your brief and contact records stay on this Mac.";submit="Research leads";
+      <label class="field">Websites to check<select name="max_sites">${[10,20,40].map(n=>option(String(n),`Up to ${n}`,values.max_sites||"20")).join("")}</select></label>`+
+      (codexAvailable?`<label class="field wide">Research planner<select name="planner" aria-describedby="planner-privacy">${option("local","On this Mac",values.planner||"local")}${option("codex","Codex CLI via ChatGPT",values.planner||"local")}</select><span id="planner-privacy" class="meta">Choosing Codex sends your brief and criteria to OpenAI. Your saved lead records and contact evidence stay on this Mac.</span></label>`:"");
+    help="Web search sends general market keywords to Firecrawl.";submit="Research leads";
   }else if(mode==="catalog"){
     fields=field("Industry or sector","sector",values.sector,"e.g. Film & TV")+field("Location","location",values.location,"e.g. Bristol")+field("Target role","role",values.role,"e.g. Producer")+field("Company keyword","query",values.query,"Company name");
     help="Search a small, curated guide to UK businesses by sector, location or team function.";submit="Find companies";
@@ -159,7 +173,8 @@ function buyerProfile(plan){
   if(!plan)return "";
   const criteria=[["Likely buyers",plan.industry],["Location",plan.location],["Decision-makers",plan.role],
     ["Work they already do",plan.workflow],["Buying signals",plan.signal]];
-  return `<details class="form-help"><summary>Buyer profile · ${escape(plan.mode)}</summary><dl>${criteria
+  const warning=plan.planner_notice?`<p class="small" role="status">${escape(plan.planner_notice)}</p>`:"";
+  return warning+`<details class="form-help"><summary>Buyer profile · ${escape(plan.mode)}</summary><dl>${criteria
     .filter(([,values])=>values?.length).map(([label,values])=>`<dt>${label}</dt><dd>${escape(values.join(", "))}</dd>`).join("")}</dl></details>`;
 }
 function jobPanel(){
@@ -168,7 +183,7 @@ function jobPanel(){
   const label=failed?"Research stopped":pending?(j.status==="queued"?"Research queued":"Research in progress"):"Research complete";
   const count=j.pending_count??j.count??0;
   const detail=failed?(j.error||"The source could not be read."):(pending?(j.stats?.total?`Checked ${j.stats.checked} of ${j.stats.total} company sites…`:"Checking the selected source…"):(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
-  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${buyerProfile(j.plan)}${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed?button("Open review queue","review-run","",{icon:"review",id:j.id}):""}</div></article>`;
+  return `<article class="panel job-panel"><div class="job-row">${tile(pending?"clock":failed?"shield":"check")}<div class="grow"><strong>${escape(label)}</strong><p class="small" role="status">${escape(detail)}</p>${buyerProfile(j.plan)}${j.pages?.length?`<details><summary>${j.pages.length} fetch attempts</summary><ul>${j.pages.map(p=>`<li>${p.url?safeLink(p.url,p.url)+" · ":""}${escape(p.status)}</li>`).join("")}</ul></details>`:""}</div>${!pending&&!failed?button("Open project","open-project","",{icon:"review",id:j.id}):""}</div></article>`;
 }
 function discoverView(){
   return heading("Discover companies","Find organisations and research the business contacts they publish.")+
@@ -215,22 +230,47 @@ function fitCard(fit){
   const matches=(fit.matches||[]).map(m=>`<div class="role-claim"><strong>${escape(m.criterion)}</strong><div class="meta">${escape(m.text)}</div>${safeLink(m.url,"View evidence")}</div>`).join("");
   return `<div class="group"><div class="row-head"><h3>Lead fit</h3>${chip(fit.score+" / "+fit.possible+" fit points","green")}</div><p>${escape(fit.mode||"Research")} · Based on matched source evidence.</p>${matches}</div>`;
 }
-function reviewRows(){
-  const runs=state.runs||[];
-  const scope=reviewRun==="latest"?(runs[0]?.id||"earlier"):reviewRun;
-  const filtered=state.review.filter(r=>{
-    const belongs=scope==="all"||(scope==="earlier"?Object.keys(r.runs||{}).length===0:Object.hasOwn(r.runs||{},scope));
-    if(!belongs)return false;
-    if(reviewContactFilter==="named")return !!r.name;
-    if(reviewContactFilter==="direct")return contacts(r).some(c=>/inbox|email|phone/i.test(c.type));
-    return true;
-  });
-  return scope==="all"||scope==="earlier"?filtered:filtered.sort((a,b)=>a.runs[scope]-b.runs[scope]);
+function outreachContact(r){
+  return contacts(r).some(c=>OUTREACH_CHANNELS.has(c.type)&&c.url&&/published|source.attributed/i.test(c.status));
 }
 function runLabel(run){
   const kind={research:"Lead research",scan:"Website scan",directory:"Directory",catalog:"UK source guide",registry:"UK register",import:"CSV import"};
+  if(!run.time)return "Findings from before search history";
   const time=new Date(run.time);
   return `${kind[run.kind]||"Research"} · ${time.toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}`;
+}
+function projectTitle(run){return run.title||runLabel(run);}
+function projectList(){
+  const headingActions=button("New search","discover","primary",{icon:"search"});
+  const list=state.runs.map(run=>`<button class="project-row" data-action="open-project" data-id="${escape(run.id)}">
+    ${tile(run.kind==="research"?"search":run.kind==="scan"?"globe":"directory")}
+    <span class="grow"><strong>${escape(projectTitle(run))}</strong>${run.title?`<span class="meta">${escape(runLabel(run))}</span>`:""}</span>
+    <span class="meta project-count">${run.count} ${run.count===1?"result":"results"}</span>${icon("arrow")}</button>`).join("");
+  return heading("Search projects","Open a search to review its results or download its CSV.",headingActions)+
+    `<section class="panel" aria-label="Search projects">${list||empty("search","No search projects yet","Completed searches will appear here.")}</section>`;
+}
+async function loadProject(id){
+  const token=epoch;
+  try{
+    const result=await action("project",{id});
+    if(token===epoch&&projectId===id&&view==="review"){projectRows=result.rows;render();}
+  }catch(error){
+    if(token===epoch&&projectId===id&&view==="review"){
+      projectRows=null;
+      const body=$("#project-body");
+      if(body)body.innerHTML=empty("review","Project unavailable",error.message,button("Retry","open-project","",{id}));
+    }
+  }
+}
+async function openProject(id){
+  projectId=id;projectRows=null;reviewContactFilter="";
+  navigate("review");window.scrollTo(0,0);
+  if(state.runs.some(run=>run.id===id))await loadProject(id);
+  else await refresh();
+}
+function showProjects(){
+  projectId="";projectRows=null;reviewContactFilter="";
+  navigate("review");window.scrollTo(0,0);
 }
 function contactCells(routes, kind){
   const cells=routes.map(g=>g.contact).filter(c=>kind==="email"?/inbox|email/i.test(c.type):/phone/i.test(c.type));
@@ -251,25 +291,32 @@ function tableSources(r){
     '<span class="meta">No source link</span>';
 }
 function reviewView(){
-  const entries=reviewRows(),runs=state.runs||[];
-  const hasEarlier=state.review.some(r=>Object.keys(r.runs||{}).length===0);
-  const group=runs.find(r=>r.id===(reviewRun==="latest"?runs[0]?.id:reviewRun));
+  const group=state.runs.find(r=>r.id===projectId);
+  if(!group)return projectList();
+  const scoped=projectRows||[];
+  const fallbackCount=scoped.filter(r=>!outreachContact(r)).length;
+  const filter=reviewContactFilter||(group.kind==="research"&&fallbackCount<scoped.length?"direct":"all");
+  const entries=scoped.filter(r=>filter==="all"||(filter==="named"?!!r.name:
+    filter==="direct"?outreachContact(r):!outreachContact(r)));
   const rows=entries.map(r=>{
     const routes=contactRoutes(contacts(r));
     return `<tr class="review-row"><td><h3>${escape(r.company)}</h3><p class="meta">${escape(r.location||r.sector||"")}</p></td>
       <td>${r.name?`<strong>${escape(r.name)}</strong><p class="meta">${escape(r.role||"")}</p>`:'<span class="meta">Company-level result</span>'}</td>
       <td>${contactCells(routes,"email")}</td><td>${contactCells(routes,"phone")}</td><td>${tableSources(r)}</td>
       <td class="review-actions">${r.research_fit?.possible?chip(r.research_fit.score+" / "+r.research_fit.possible+" fit","green"):""}
-      ${button("Review","inspect-review","xs",{id:r.id})}</td></tr>`;
+      ${r.decision==="accepted"?button("Open lead","open","xs",{id:r.lead_id}):button("Review","inspect-review","xs",{id:r.id})}</td></tr>`;
   }).join("");
-  const controls=`<div class="review-controls"><label class="field">Search run<select id="review-run">${option("latest","Latest run",reviewRun)}
-    ${runs.map(r=>option(r.id,runLabel(r),reviewRun)).join("")}${hasEarlier?option("earlier","Earlier findings",reviewRun):""}
-    ${option("all","All pending findings",reviewRun)}</select></label><label class="field">Show<select id="review-contact-filter">
-    ${option("all","Companies and people",reviewContactFilter)}${option("named","Named people",reviewContactFilter)}${option("direct","Email or phone available",reviewContactFilter)}</select></label></div>`;
-  return heading("Review queue","See contact details and sources for each research run.")+
-    `<section class="panel">${controls}${group?.summary?`<p class="meta review-summary">${escape(group.summary)}</p>`:""}`+
+  const controls=`<div class="review-controls"><label class="field">Show<select id="review-contact-filter">
+    ${option("direct","Published email or phone",filter)}${option("other",`Other findings (${fallbackCount})`,filter)}
+    ${option("all","Companies and people",filter)}${option("named","Named people",filter)}</select></label></div>`;
+  const actions=(group.id==="earlier"?"":button("Rename","rename-project","",{id:group.id,icon:"edit"}))+
+    button("Download CSV","project-export","primary",{id:group.id,icon:"download",disabled:!group.count});
+  return `<div class="project-back">${button("All projects","projects","bare")}</div>`+
+    heading(projectTitle(group),group.title?runLabel(group):"",actions)+
+    `<section class="panel" id="project-body">${projectRows===null?'<p class="pad" role="status">Opening project…</p>':controls}${group.summary?`<p class="meta review-summary">${escape(group.summary)}</p>`:""}`+
     (rows?`<div class="table-scroll"><table class="review-table"><thead><tr><th>Company</th><th>Person / role</th><th>Email</th><th>Phone</th><th>Sources</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>`:
-    empty("review","No pending results in this view",hasEarlier&&reviewRun==="latest"&&!runs.length?"Earlier findings are available in the search run menu.":"Choose another run or filter, or start a new search.",button("Discover companies","discover","primary",{icon:"discover"})))+"</section>";
+    projectRows===null?"":empty("review",scoped.length?"No results in this view":"No results in this project",
+      filter==="direct"&&fallbackCount?"Choose Other findings to see profiles, enquiries or company records from this search.":scoped.length?"Choose another contact view.":""))+"</section>";
 }
 function openReview(id){
   const r=rowById(state.review,id);if(!r)return;
@@ -279,7 +326,11 @@ function openReview(id){
   let conflict="";
   if(r.match==="conflict")conflict=`<div class="group"><h3>Resolve identity</h3><div class="note warn">${escape(r.reason||"Multiple records could match. Choose how to keep this evidence.")}</div><label class="field form-help">Apply this finding to<select required name="resolution"><option value="">Choose a record</option><option value="separate">Keep as a separate record</option>${matches.map(m=>option("link:"+m.id,[m.name||m.company,m.name&&m.company,m.role].filter(Boolean).join(" · "),"")).join("")}</select></label></div>`;
   else if(r.match==="duplicate")conflict=`<div class="group"><div class="note">${escape(r.reason||"This finding matches an existing record. Accept it to add its evidence.")}</div></div>`;
-  const body=`<form id="review-form" data-id="${escape(id)}"><div class="group"><div class="row-head"><h3>Record source</h3>${matchFlag(r.match)}</div><p>${escape(r.source||"Local source")} ${r.observed?"· "+escape(dateLabel(r.observed)):""}</p>${safeLink(r.source_url,r.source_url)}</div>${fitCard(r.research_fit)}${conflict}<div class="group"><h3>Record details</h3><div class="form-grid">${leadFields(r)}</div></div><div class="group"><h3>Contact evidence</h3>${routes.length?`<p>Keep the channels supported by the source.</p>${routes.map(route=>evidence(route,true)).join("")}`:`<p>Accept this record to continue researching its official website.</p>`}</div></form>`;
+  const lookup=!outreachContact(r)&&r.website?button("Research contacts","review-contact-scan","",{icon:"search",id,disabled:busy()}):"";
+  const channels=`<div class="group"><div class="row-head"><h3>Contact evidence</h3>${lookup}</div>
+    <p>${outreachContact(r)?"Keep the channels supported by the source.":"This finding has no source-backed email or phone."}</p>
+    ${routes.map(route=>evidence(route,true)).join("")}</div>`;
+  const body=`<form id="review-form" data-id="${escape(id)}">${channels}<div class="group"><div class="row-head"><h3>Record source</h3>${matchFlag(r.match)}</div><p>${escape(r.source||"Local source")} ${r.observed?"· "+escape(dateLabel(r.observed)):""}</p>${safeLink(r.source_url,r.source_url)}</div>${fitCard(r.research_fit)}${conflict}<div class="group"><h3>Record details</h3><div class="form-grid">${leadFields(r)}</div></div></form>`;
   modal(r.name||r.company,"Review candidate · "+describeLead(r),body,
     button("Reject","reject","danger",{id})+`<button class="btn primary" type="submit" form="review-form">${icon("check")} Accept finding</button>`,true);
 }
@@ -350,10 +401,13 @@ function settingsView(){
   const row=(ico,title,description,actions)=>`<div class="setting">${tile(ico)}<div class="grow"><h3>${title}</h3><p>${description}</p><div class="actions">${actions}</div></div></div>`;
   return heading("Workspace settings","Manage local imports, backups and contact restrictions.")+
     `<section class="panel">${row("database",demo?"Synthetic demo database":"Private database","This workspace stores leads and evidence in SQLite on this Mac. Backups and exports contain your selected data.",button("Back up workspace","backup","",{icon:"download"})+button("Restore backup","restore-file"))}
-    ${row("upload","Import leads","Preview duplicates and ambiguous matches before sending CSV records to the review queue.",button("Import CSV","import","",{icon:"upload"})+button("Download CSV template","template"))}
+    ${row("upload","Import leads","Preview duplicates and ambiguous matches before opening the import project.",button("Import CSV","import","",{icon:"upload"})+button("Download CSV template","template"))}
     ${row("shield","Suppress a contact value","Remove a restricted email, number or profile from working records and block the same value on future imports and scans.",button("Suppress a value","suppress-form"))}
     ${!demo?row("globe","Firecrawl Local",firecrawlAvailable?"Available on this Mac. The CLI powers public web discovery and supplemental local page reads.":"Install Firecrawl Local to enable public web discovery and supplemental page reads.",safeLink("https://docs.firecrawl.dev/quickstarts/firecrawl-local","Firecrawl Local setup")):""}
-    ${!demo?row("search","Research model","Apple Intelligence plans each search when available. The run shows the planner used. Public web search runs through Firecrawl.",safeLink("https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel","Apple on-device model")):""}
+    ${!demo?row("search","Research planner",codexAvailable?
+      "Codex CLI is installed. Choose it in Lead research to use your existing ChatGPT sign-in. Each run shows the planner used.":
+      "The local planner uses Apple Intelligence when available. Install Codex CLI and sign in to add it as a planning option.",
+      safeLink("https://developers.openai.com/codex/cli","Codex CLI documentation")):""}
     ${row("play","Synthetic demo","The sample directory and studio pages run offline in their own database.",button(demo?"Return to my workspace":"Open demo",demo?"leave-demo":"enter-demo"))}</section>`;
 }
 function render(){
@@ -380,9 +434,8 @@ async function watchJob(id,token){
       liveJob=j;updateJobPanel();
       if(!["queued","running"].includes(j.status)){
         sessionStorage.removeItem(jobKey());
-        reviewRun="latest";reviewContactFilter="all";
         await refresh();
-        if(view!=="discover")notice(j.status==="complete"?(j.summary||"Research complete. Open the review queue."):j.error,j.status==="failed");
+        if(view!=="discover")notice(j.status==="complete"?(j.summary||"Research complete. Open Projects."):j.error,j.status==="failed");
         return;
       }
       await new Promise(done=>setTimeout(done,600));
@@ -403,11 +456,19 @@ async function startJob(kind,params){
   }catch(e){if(token===epoch){liveJob={status:"failed",error:e.message};render();}throw e;}
   finally{if(token===epoch){jobBusy=false;updateJobPanel();if(!busy())render();}}
 }
+async function scanCandidate(row,site,reader){
+  if(!row||!site)return;
+  if(busy()){notice("Research is already running. Open Discover to see its progress.");return;}
+  $("#modal").close();
+  mode="scan";searchParams.scan={site,company:row.company,reader};navigate("discover");
+  await startJob("scan",{site,company:row.company,name:row.name,reader,sector:row.sector,
+    location:row.location,registry_number:row.registry_number});
+}
 async function switchWorkspace(target){
   if(demo===target)return;
   epoch++;demo=target;sessionStorage.setItem("prospectra.mode",demo?"demo":"private");
-  liveJob=null;jobBusy=false;ready=false;mode=target?"directory":"research";state={leads:[],review:[],runs:[],history:[]};activeDrawer=null;reviewRun="latest";reviewContactFilter="all";
-  importCSV="";restoreBackup=null;filters={};searchScope="working";for(const k of Object.keys(searchParams))searchParams[k]={};
+  liveJob=null;jobBusy=false;ready=false;mode=target?"directory":"research";state={leads:[],review:[],runs:[],history:[]};activeDrawer=null;projectId="";projectRows=null;reviewContactFilter="";
+  importCSV="";importTitle="";restoreBackup=null;filters={};searchScope="working";for(const k of Object.keys(searchParams))searchParams[k]={};
   $("#modal").close();navigate("discover");$("#view").innerHTML="<p>Opening your workspace…</p>";
   await refresh();
   const pending=sessionStorage.getItem(jobKey());
@@ -451,19 +512,33 @@ async function exportLeads(){
   if(!result.count)throw Error("The selected leads have no exportable channels. Refresh your workspace.");
   download(demo?"PROSPECTRA_demo_shortlist.csv":`PROSPECTRA_${view==="saved"?"shortlist":"leads"}.csv`,result.csv,"text/csv;charset=utf-8");
 }
+async function exportProject(id){
+  const run=state.runs.find(project=>project.id===id);
+  if(!run)return;
+  const result=await action("project-export",{id});
+  if(!result.count)throw Error("This project has no results to download.");
+  const filename=projectTitle(run).replace(/[^\p{L}\p{N}]+/gu,"-").replace(/^-|-$/g,"").slice(0,72)||"search";
+  download(`PROSPECTRA_${filename}_${run.id.slice(0,8)}.csv`,result.csv,"text/csv;charset=utf-8");
+}
+function renameProject(id){
+  const run=state.runs.find(project=>project.id===id);
+  if(!run||id==="earlier")return;
+  modal("Rename project","",`<form id="project-name-form" data-id="${escape(id)}">${field("Project name","title",projectTitle(run),"",{required:true})}</form>`,
+    `<button class="btn primary" type="submit" form="project-name-form">Save name</button>`);
+}
 async function previewImport(file){
   if(file.size>12_000_000)throw Error("Choose a CSV smaller than 12 MB.");
-  const contents=await file.text(),preview=await action("import-preview",{csv:contents});importCSV=contents;
+  const contents=await file.text(),preview=await action("import-preview",{csv:contents});importCSV=contents;importTitle=file.name.replace(/\.csv$/i,"");
   const rows=preview.rows||[];
   const counts=rows.reduce((n,r)=>{const k=r.match||"new";n[k]=(n[k]||0)+1;return n;},{});
-  const body=`<div class="stack"><p>${escape(file.name)} · ${escape(preview.total)} rows</p><div class="chips">${Object.entries(counts).map(([k,n])=>chip(n+" "+({new:"new",duplicate:"existing matches",conflict:"ambiguous matches"}[k]||k),k==="conflict"?"amber":"")).join("")}</div><p class="small">Accept or reject each candidate in the review queue. Existing matches keep their saved evidence.</p><div class="import-table"><table><thead><tr><th>Record</th><th>Match</th></tr></thead><tbody>${rows.slice(0,150).map(r=>`<tr><td><strong>${escape(r.name||r.company)}</strong><div class="meta">${escape(r.name?r.company:"")}</div></td><td>${matchFlag(r.match)}<div class="meta">${escape(r.reason||"")}</div></td></tr>`).join("")}</tbody></table></div>${rows.length>150?"<p class='small'>Showing the first 150 preview rows.</p>":""}</div>`;
+  const body=`<div class="stack"><p>${escape(file.name)} · ${escape(preview.total)} rows</p><div class="chips">${Object.entries(counts).map(([k,n])=>chip(n+" "+({new:"new",duplicate:"existing matches",conflict:"ambiguous matches"}[k]||k),k==="conflict"?"amber":"")).join("")}</div><p class="small">Accept or reject each candidate in the import project.</p><div class="import-table"><table><thead><tr><th>Record</th><th>Match</th></tr></thead><tbody>${rows.slice(0,150).map(r=>`<tr><td><strong>${escape(r.name||r.company)}</strong><div class="meta">${escape(r.name?r.company:"")}</div></td><td>${matchFlag(r.match)}<div class="meta">${escape(r.reason||"")}</div></td></tr>`).join("")}</tbody></table></div>${rows.length>150?"<p class='small'>Showing the first 150 preview rows.</p>":""}</div>`;
   activeDrawer=null;modal("Preview CSV import","Review duplicate and identity matches",body,button("Cancel","close")+button("Send to review","import-confirm","primary",{disabled:!preview.total}));
 }
 function previewRestore(file,backup){
   if(!backup||typeof backup!=="object")throw Error("Choose a PROSPECTRA backup file.");
   restoreBackup=backup;activeDrawer=null;
   const legacy=backup.version===1;
-  modal("Restore this backup?",file.name,`<p>${legacy?"Records from this prototype backup will be staged for review.":"This replaces the current workspace records, review queue and shortlist. Existing suppressions continue to apply."}</p>`,button("Cancel","close")+button(legacy?"Stage records":"Restore workspace","restore-confirm","primary"));
+  modal("Restore this backup?",file.name,`<p>${legacy?"Records from this prototype backup will be staged for review.":"This replaces the current workspace records, projects and shortlist. Existing suppressions continue to apply."}</p>`,button("Cancel","close")+button(legacy?"Stage records":"Restore workspace","restore-confirm","primary"));
 }
 function suppressForm(){
   activeDrawer=null;modal("Suppress a contact","This applies to the current workspace.",`<form id="suppress-form" class="stack">${field("Restricted email, number or profile","value","","Enter the exact value",{required:true,wide:true})}<div class="note warn">Suppression removes this value from contact fields and prevents it from reappearing in new findings and exports.</div></form>`,button("Cancel","close")+`<button class="btn danger" type="submit" form="suppress-form">Suppress value</button>`);
@@ -471,11 +546,13 @@ function suppressForm(){
 function focusSearch(){filters={};searchScope="all";navigate("finder");$("#query")?.focus();}
 async function clickAction(el){
   const task=el.dataset.action,id=el.dataset.id;
-  if(el.dataset.view){navigate(el.dataset.view);return;}
+  if(el.dataset.view){if(el.dataset.view==="review")showProjects();else navigate(el.dataset.view);return;}
   if(el.dataset.mode){rememberForm();mode=el.dataset.mode;render();return;}
   if(el.dataset.scope){searchScope=el.dataset.scope;page=0;selected.clear();render();return;}
   if(!task)return;
-  if(task==="review-run"){reviewRun=id||"latest";reviewContactFilter="all";navigate("review");return;}
+  if(task==="open-project"){await openProject(id);return;}
+  if(task==="projects"){showProjects();return;}
+  if(task==="rename-project"){renameProject(id);return;}
   if(task==="close"){$("#modal").close();return;}
   if(task==="animation-directory"){searchParams.directory={url:ANIMATION_DIRECTORY,location:"United Kingdom"};mode="directory";render();return;}
   if(task==="discover"||task==="review"||task==="finder"){navigate(task);return;}
@@ -486,6 +563,11 @@ async function clickAction(el){
   if(task==="open"){openLead(id);return;}
   if(task==="edit"){editLead(id);return;}
   if(task==="inspect-review"){openReview(id);return;}
+  if(task==="review-contact-scan"){
+    const row=rowById(state.review,id);
+    await scanCandidate(row,row?.website,!demo&&firecrawlAvailable?"firecrawl":"builtin");
+    return;
+  }
   if(task==="import"){$("#import-file").click();return;}
   if(task==="restore-file"){$("#restore-file").click();return;}
   if(task==="suppress-form"){suppressForm();return;}
@@ -498,6 +580,7 @@ async function clickAction(el){
     if(task==="demo-run"){await runDemoDirectory();return;}
     if(task==="bookmark"){await bookmark(id);return;}
     if(task==="export"){await exportLeads();return;}
+    if(task==="project-export"){await exportProject(id);return;}
     if(task==="retry"){await init();return;}
     if(task==="reject"){
       await action("review",{id:rowById(state.review,id)?.id,decision:"reject"});$("#modal").close();await refresh();notice("Finding rejected.");return;
@@ -506,10 +589,11 @@ async function clickAction(el){
       const result=await action("backup",{});download(`PROSPECTRA_${demo?"demo_":""}backup_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(result.backup,null,2),"application/json");return;
     }
     if(task==="import-confirm"){
-      const result=await action("import",{csv:importCSV});reviewRun=result.run_id||"latest";reviewContactFilter="all";importCSV="";$("#modal").close();await refresh();navigate("review");notice(`${result.count} records staged for review.`);return;
+      const result=await action("import",{csv:importCSV,title:importTitle});importCSV="";importTitle="";
+      $("#modal").close();await refresh();await openProject(result.run_id);notice(`${result.count} records staged for review.`);return;
     }
     if(task==="restore-confirm"){
-      await action("restore",{backup:restoreBackup});reviewRun="latest";reviewContactFilter="all";restoreBackup=null;$("#modal").close();await refresh();navigate("review");notice("Workspace restored.");return;
+      await action("restore",{backup:restoreBackup});restoreBackup=null;$("#modal").close();showProjects();await refresh();notice("Workspace restored.");return;
     }
   }finally{if(el.isConnected)el.disabled=false;}
 }
@@ -522,8 +606,8 @@ document.addEventListener("input",event=>{
 });
 document.addEventListener("change",async event=>{
   const el=event.target;
-  if(el.id==="review-run"||el.id==="review-contact-filter"){
-    if(el.id==="review-run")reviewRun=el.value;else reviewContactFilter=el.value;
+  if(el.id==="review-contact-filter"){
+    reviewContactFilter=el.value;
     render();document.getElementById(el.id)?.focus();return;
   }
   if(el.dataset.filter){filters[el.dataset.filter]=el.value;page=0;selected.clear();renderTable();return;}
@@ -546,13 +630,15 @@ document.addEventListener("submit",async event=>{
   try{
     if(form.id==="discover-form"){rememberForm();await startJob(mode,values);}
     else if(form.id==="review-form")await accept(form);
+    else if(form.id==="project-name-form"){
+      await action("project-rename",{id:form.dataset.id,title:values.title});$("#modal").close();await refresh();
+    }
     else if(form.id==="edit-form"){
       const r=rowById(state.leads,form.dataset.id);
       await action("edit",{id:r.id,fields:values});await refresh();openLead(r.id);
     }else if(form.id==="lead-scan"){
       const r=rowById(state.leads,form.dataset.id);
-      $("#modal").close();mode="scan";searchParams.scan={site:values.site,company:r.company,reader:values.reader};navigate("discover");
-      await startJob("scan",{site:values.site,company:r.company,name:r.name,reader:values.reader,sector:r.sector,location:r.location,registry_number:r.registry_number});
+      await scanCandidate(r,values.site,values.reader);
     }else if(form.id==="suppress-form"){
       await action("suppress",{value:values.value});$("#modal").close();await refresh();notice("Suppression applied.");
     }
@@ -562,11 +648,15 @@ document.addEventListener("submit",async event=>{
 document.addEventListener("keydown",event=>{
   if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="k"&&!$("#modal").open){event.preventDefault();focusSearch();}
 });
-$("#modal").addEventListener("close",()=>{if(!$("#modal").open){activeDrawer=null;importCSV="";restoreBackup=null;}});
-window.addEventListener("hashchange",()=>{const next=location.hash.slice(1);if(Object.hasOwn(VIEWS,next)&&view!==next)navigate(next);});
+$("#modal").addEventListener("close",()=>{if(!$("#modal").open){activeDrawer=null;importCSV="";importTitle="";restoreBackup=null;}});
+window.addEventListener("hashchange",()=>{
+  const [next,id]=route();
+  if(next==="review"){if(id)void openProject(id);else showProjects();}
+  else if(Object.hasOwn(VIEWS,next)&&view!==next)navigate(next);
+});
 async function init(){
   try{
-    const status=await api("status");registryConfigured=!!status.registry_key_configured;firecrawlAvailable=!!status.firecrawl_available;await refresh();
+    const status=await api("status");registryConfigured=!!status.registry_key_configured;firecrawlAvailable=!!status.firecrawl_available;codexAvailable=!!status.codex_cli_available;await refresh();
     const id=sessionStorage.getItem(jobKey());if(id){liveJob={id,status:"running"};render();void watchJob(id,epoch);}
   }catch(e){$("#view").setAttribute("aria-busy","false");$("#view").innerHTML=`<div class="panel">${empty("database","Workspace unavailable",e.message,button("Try again","retry","primary"))}</div>`;}
 }

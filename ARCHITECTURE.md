@@ -1,9 +1,9 @@
 # Architecture
 
 - `app.py` defines sources and applies contact and role evidence rules. `fetch_public_pages.py` bounds request count, validates addresses, checks robots and published restrictions and scopes discovered links. `firecrawl_reader.py` adds a bounded supplemental read from a separately installed executable.
-- `research_agent.py` uses the bundled Swift planner to turn the user’s brief into bounded search terms. Candidate discovery and collection remain under application control. Only the brief goes into the on-device model. Site text is matched directly and retained only as evidence for supported criteria. A manual criteria path runs on older systems.
+- `research_agent.py` turns the brief into bounded search terms with the bundled Swift planner or the user's installed Codex CLI. The optional Codex process runs in a temporary folder without web, shell or app tools and receives only the planning brief. Candidate discovery, page reading and qualification remain under application control. A manual criteria path runs on older systems.
 - `jobs.py` runs at most two research jobs at once. It stages findings before saving anything as a lead and records completed collection activity in SQLite. In-flight progress lives in memory and can be started again after a quit.
-- `workspace.py` owns schema migrations, identity resolution, claim and contact evidence, shortlist, suppression, and backups. `contact_data.py` maps CSV fields and separates syntax, published attribution, deliverability and use restrictions. `local_service.py` exposes those operations only to a local session.
+- `workspace.py` owns schema migrations, identity resolution, claim and contact evidence, project membership, shortlist, suppression, and backups. A result can appear in more than one project if it was found in each search, with a shared review decision. `contact_data.py` writes project and shortlist CSVs and separates syntax, published attribution, deliverability and use restrictions. `local_service.py` exposes those operations only to a local session.
 - `web/` runs in the Mac window or browser. `mac/` contains the native window, app packaging metadata and save panels. Offline sample publications live in `demo_sources.py`.
 
 ## Hosted migration

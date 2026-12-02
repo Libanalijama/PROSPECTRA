@@ -60,6 +60,17 @@ class ProspectraTests(unittest.TestCase):
         self.assertFalse(data["people"])
         self.assertEqual({x["type"] for x in data["company_contacts"]},{"Company phone","Business form"})
 
+    def test_north_american_company_phone_keeps_page_provenance(self):
+        published=page("""
+        <h1>Contact our office</h1><p>Boston, MA 02115</p>
+        <p>Speak with a growth expert <a href="tel:12125550201">(212) 555-0201</a></p>
+        <p>Fax (212) 555-0202</p><p>Example (212) 555-0100</p>
+        """)
+        with patch.object(app,"fetch",return_value=[published]):
+            _,data=invoke("/api/scan",{"site":"example-studios.example"})
+        self.assertEqual([(c["type"],c["value"],c["url"]) for c in data["company_contacts"]],
+                         [("Company phone","+12125550201",published["url"])])
+
     def test_registry_uses_key_and_preserves_company_number(self):
         response=io.BytesIO(json.dumps({"items":[{"company_number":"01234567","company_name":"Example Pictures Ltd",
             "registered_office_address":{"locality":"London"}}]}).encode())

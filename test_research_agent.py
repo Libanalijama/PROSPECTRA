@@ -1,9 +1,10 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from research_agent import research
+from research_agent import discovery_queries, plan_for, qualify_company, research
 from workspace import Workspace
 
 STUDIO = "https://sample-studio.example/"
@@ -79,6 +80,50 @@ class ResearchAgentTest(unittest.TestCase):
         self.assertEqual(fit["mode"], "Manual criteria")
         self.assertNotIn("Buying signal", {m["criterion"] for m in fit["matches"]})
         self.assertEqual(scan.call_args.args[0]["reader"], "builtin")
+
+    @patch("research_agent.generate_terms", return_value={})
+    @patch("research_agent.subprocess.run")
+    @patch("research_agent.codex_executable", return_value=Path("/test/codex"))
+    def test_codex_plans_using_brief_only_and_falls_back(self, binary, run, local):
+        def response(args, **kwargs):
+            brief=json.loads(kwargs["input"].split("\n")[-1])
+            self.assertEqual(set(brief),{"product","industry","location","role","signals"})
+            self.assertEqual(args[-1],"-")
+            self.assertIn("--ephemeral",args)
+            self.assertIn("shell_tool",args)
+            self.assertIn('web_search="disabled"',args)
+            self.assertNotIn("OPENAI_API_KEY",kwargs["env"])
+            output=Path(args[args.index("--output-last-message")+1])
+            self.assertEqual(output.parent,Path(kwargs["cwd"]))
+            output.write_text(json.dumps({"industries":["media buying agencies"],"workflows":["campaign attribution"],
+                                          "roles":["head of performance"],"signals":[]}),encoding="utf-8")
+        run.side_effect=response
+        brief=dict(product="GoHighLevel alternative for CRM and sales funnels", planner="codex", location="UK",
+                   title="Keep this local",url=DIRECTORY)
+        plan=plan_for(brief)
+        self.assertEqual(plan["mode"],"Codex CLI")
+        self.assertIn("head of performance",plan["role"])
+        self.assertIn("media buying agencies campaign attribution UK",discovery_queries(plan))
+        local.assert_not_called()
+        run.side_effect=OSError
+        fallback=plan_for(brief)
+        self.assertNotEqual(fallback["mode"],"Codex CLI")
+        self.assertIn("uses the local planner",fallback["planner_notice"])
+
+    @patch("research_agent.generate_terms", return_value={})
+    def test_tutorial_and_customer_industry_do_not_establish_fit(self, _):
+        item=dict(ITEM,source="Firecrawl web search",website=OTHER,source_url=OTHER+"start-a-sales-funnel-agency/",
+                  sector="",location="")
+        plan=plan_for({"product":"GoHighLevel alternative with sales funnels"})
+        result={"company":item["company"],"company_contacts":[],"people":[],"observations":[
+            {"url":item["source_url"],"text":"We run sales funnels as a marketing agency."},
+            {"url":OTHER,"text":"We help digital marketing agencies set up CRM automation."},
+        ]}
+        self.assertEqual(qualify_company(item,result,plan,{"site":OTHER}),[])
+        evidence=OTHER+"services/"
+        result["observations"].append({"url":evidence,"text":"We are a digital marketing agency and run CRM automation."})
+        answer=qualify_company(item,result,plan,{"site":OTHER})
+        self.assertEqual(answer[0]["source_url"],evidence)
 
 
 if __name__ == "__main__":

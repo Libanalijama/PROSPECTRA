@@ -2,7 +2,7 @@
 
 ## Baseline and local workflow
 
-The six original prototype tests passed before implementation. The 25 release checks cover review decisions, competing role and employer claims, duplicate and repeat scans, suppression, unsafe URLs, formula-safe export, SQLite restart, backup restore, and Firecrawl Local isolation.
+The six original prototype tests passed before implementation. The 29 release checks cover review decisions, competing role and employer claims, duplicate and repeat scans, suppression, unsafe URLs, formula-safe export, SQLite restart, backup restore, Firecrawl Local isolation, Codex fallback, and project CSV scope.
 
 The browser test followed the sample directory to Northline Studios, opened an offline source, accepted the company, scanned the official fixture pages, accepted company routes and a named email, rejected another finding, and shortlisted both accepted records. It stopped and relaunched the local service, confirmed the shortlist persisted, and downloaded a CSV containing the original URLs. It also checked private/demo isolation and a 740-pixel window.
 
@@ -20,7 +20,7 @@ On 2 December 2026, the built-in scanner reached four of five tested UK company 
 | [The Rascal Film Company](https://www.rascalfilm.com/contact) | 1 | 0 | 0 | 2 | 0 |
 | [Mad Cow Films](https://madcowfilms.co.uk/contact) | — | — | — | — | — |
 
-Mad Cow Films returned HTML when the scanner requested robots.txt, so the scanner stopped there. A manual check of the official contact pages supported the returned company routes and named emails. The site sample was small, and no direct business phone was returned. The counts measure published evidence, with delivery and permission to use unassessed. The scanner is conservative with unclear attributions, and its built-in phone recognition currently focuses on UK formatting.
+Mad Cow Films returned HTML when the scanner requested robots.txt, so the scanner stopped there. A manual check of the official contact pages supported the returned company routes and named emails. The site sample was small, and no direct business phone was returned. The counts measure published evidence, with delivery and permission to use unassessed. This earlier build recognised UK phone formats.
 
 The [AnimStudios directory](https://animstudios.org/) returned 40 distinct websites for a United Kingdom query, the release’s result cap. Verify each official website in review before using its contacts.
 
@@ -42,4 +42,14 @@ The live packaged workflow accepted a marketing software brief and a UK location
 
 The 1.1.0 keyless Firecrawl CLI run for a public UK marketing software test used three searches, found 45 distinct candidate sites including guide entries, and scanned 20. That run staged 11 companies and two named people. It found three unique company inboxes, one department inbox, seven company phones and 13 form URLs across the matches. Neither of the two named people had an individually attributable email address or direct number in their read pages.
 
-The packaged review table was checked with synthetic records from two runs and an earlier ungrouped record. It showed only the latest run initially, with separate company and person contact cells. The older run and earlier finding were selectable after restart. The table also passed the 740-pixel window check.
+The 1.1.0 review table was checked with synthetic records from two runs and an earlier ungrouped record. Each run and the earlier finding were selectable after restart.
+
+## Projects and Codex CLI in 1.2.0
+
+The signed ARM64 archive was extracted and verified. Its native Mac app opened an isolated SQLite workspace through WebKit. An in-place schema 3 upgrade preserved older search memberships. Two named projects and a group of earlier findings opened as separate tables through the packaged service. The newer project defaulted to published contact routes and exposed the remaining findings under Other findings. An accepted finding stayed in its project after restart, with its sources and review status in the CSV. Separate downloads contained only their selected project’s rows. Renaming persisted after restart, and the layout remained within a 740-pixel window. A separate packaged demo replay verified the shortlist export and private/demo isolation.
+
+The packaged workflow opened an older Fetch & Funnel finding without a contact and ran **Research contacts** before accepting it. The rescan recognised the published US business phone on official pages and included its source URLs in the project CSV. The official contact page lists a Boston address. No email was verified in this scan. [Fetch & Funnel team](https://www.fetchfunnel.com/team/) · [Fetch & Funnel contact](https://www.fetchfunnel.com/contact/)
+
+An authenticated Codex CLI 0.172.0 planning probe used GPT-6.2 Sol. The packaged UI also used the signed-in CLI to create a buyer profile from a synthetic CRM and marketing automation brief. The automated fallback test confirms that failures use the local planner and report the change in the job panel.
+
+In that run, Firecrawl completed three public queries and PROSPECTRA checked 10 of 22 candidate sites. Five companies met the criteria. AAZZ Agency provided a published department inbox and Digital FRK provided a published company phone. The other three remained available as company findings. The run produced no named contacts. [AAZZ Agency](https://aazzagency.co.uk/services/digital-marketing-services/marketing-automation) · [Digital FRK](https://digitalfrk.com/)

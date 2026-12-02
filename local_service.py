@@ -19,7 +19,8 @@ from jobs import BusyError, ResearchJobs
 
 WEB = Path(__file__).resolve().parent / "web"
 DATA_DIR = Path.home() / "Library" / "Application Support" / "PROSPECTRA"
-WORKSPACE_ACTIONS = {"state", "review", "save", "edit", "import-preview", "import", "export", "suppress", "backup", "restore"}
+WORKSPACE_ACTIONS = {"state", "review", "save", "edit", "import-preview", "import", "export", "suppress", "backup", "restore",
+                     "project", "project-export", "project-rename"}
 MAX_BODY = 48 * 1024 * 1024
 
 
@@ -49,8 +50,11 @@ def dispatch(method, target, raw, actions, service_error, runtime=None, mode="lo
     if method == "GET":
         if path == "/api/status":
             from firecrawl_reader import executable
-            return json_response(200, {"live": True, "version": "1.1.0",
-                "workspace": mode, "firecrawl_available": executable() is not None, "registry_key_configured": bool(os.environ.get("PROSPECTRA_COMPANIES_HOUSE_KEY"))})
+            from research_agent import codex_executable
+            return json_response(200, {"live": True, "version": "1.2.0",
+                "workspace": mode, "firecrawl_available": executable() is not None,
+                "codex_cli_available": codex_executable() is not None,
+                "registry_key_configured": bool(os.environ.get("PROSPECTRA_COMPANIES_HOUSE_KEY"))})
         if path == "/demo-source":
             from demo_sources import document
             doc = document(parse_qs(parts.query).get("url", [""])[0])

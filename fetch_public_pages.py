@@ -22,7 +22,7 @@ from analyse_pilot import reg
 from firecrawl_reader import PASSES_PER_SITE
 
 AGENT = "PROSPECTRA/1.0"
-RELEVANT = re.compile(r"(?:^|[/_-])(?:contact|team|staff|people|agents|about|leadership|founders?|who-we-are|management|sales|partnerships?|press|commercial|commissioning)(?:[/_-]|$)", re.I)
+RELEVANT = re.compile(r"(?:^|[/_-])(?:contact|enquir(?:e|ies)|get-in-touch|team|staff|people|agents|about|leadership|founders?|who-we-are|management|services|sales|partnerships?|press|commercial|commissioning)(?:[/_-]|$)", re.I)
 EXCLUDE = re.compile(r"privacy|cookie|jobs|career|terms|complaints|log.?in|sign.?in|/(?:news|blog|project|work|portfolio)/", re.I)
 BLOCKS = {"address","article","br","div","dd","dl","dt","footer","h1","h2","h3","h4","h5","header","li","main","p","section","tr","nav","textarea"}
 OMIT = {"script","style","template","noscript","svg"}
@@ -372,10 +372,12 @@ def collect(orgs, max_pages, reader=None):
 
 
 def page_priority(url):
-    path = urlsplit(url).path
+    path = urlsplit(url).path.casefold()
     if path == "/":
         return 0
-    return 1 if re.search(r"contact|team|people|leadership|founder|staff|management",path,re.I) else 2
+    if re.search(r"contact|enquir|in-touch|team|people|leadership|founder|staff|management", path):
+        return 1
+    return 2 if path.rstrip("/") in {"/about", "/about-us", "/services"} else 3
 
 
 def main():

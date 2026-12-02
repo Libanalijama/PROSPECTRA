@@ -211,6 +211,9 @@ def scan_site(payload, progress=None, include_observations=False):
                           "role_claims":sources, "contacts":contacts})
     result = {"company":company, "company_contacts":contact_evidence([r for r in evidence if not r["lead_id"]]),
               "people":named, "pages":[{"url":p["url"], "status":p["status"]} for p in pages]}
+    if not result["company_contacts"] and not any(person["contacts"] for person in named):
+        result["summary"] = ("No published contact evidence appeared in the pages read."
+                             if readable else "No public pages could be read. Open the fetch attempts for details.")
     if include_observations:
         result["observations"] = [{"url": p["url"], "text": line[:300]} for p in readable
                                   for _, line in lines_for(p)[:400] if 8 <= len(line) <= 500]

@@ -1,6 +1,7 @@
 """Bounded on-device research jobs. Only accepted evidence becomes a lead."""
 from copy import deepcopy
 from datetime import date
+from urllib.parse import urlsplit
 from threading import Lock, Thread
 from uuid import uuid4
 
@@ -22,6 +23,23 @@ def scan_rows(payload, result):
         rows.append(dict(org, name=person["name"], role=person["role"], role_source_url=person.get("role_source_url",""),
                          observed=date.today().isoformat(), source_url=source, role_claims=person.get("role_claims", []), contacts=person["contacts"]))
     return rows
+
+
+def project_title(kind, payload):
+    fields = {"research": ("product", "location"), "scan": ("company",), "catalog": ("query", "sector"),
+              "directory": ("query", "location"), "registry": ("query", "location")}
+    explicit = payload.get("title")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit
+    parts = [" ".join(str(payload.get(key) or "").split()) for key in fields.get(kind, ())]
+    if kind == "research" and parts[0]:
+        parts[0] = parts[0].split(". ", 1)[0]
+        if len(parts[0]) > 65:
+            parts[0] = parts[0][:65].rsplit(" ", 1)[0] + "…"
+    url = str(payload.get("site") or payload.get("url") or "")
+    if not any(parts) and url:
+        parts.append(urlsplit(url if "://" in url else "https://" + url).hostname or "")
+    return " · ".join(filter(None, parts))
 
 
 class ResearchJobs:
@@ -72,6 +90,7 @@ class ResearchJobs:
                     rows = result["items"]
                 pages = self.get(workspace, job_id)["pages"] if result.get("use_progress_pages") else result.get("pages", [])
                 staged = store.call("stage", {"rows": rows, "run": {"id": job_id, "kind": kind,
+                                                                "title": project_title(kind, payload),
                                                                 "summary": result.get("summary", "")}})
                 count = staged["count"]
                 pending_count = staged["pending_count"]

@@ -15,6 +15,8 @@ class WebDiscoveryTests(unittest.TestCase):
             {"title": "Marketing Automation - Example Studio", "url": "https://example-studio.example/marketing-automation/"},
             {"title": "Example Team", "url": "https://linkedin.com/company/example"},
             {"title": "Internal", "url": "http://localhost/contact"},
+            {"title": "Start a Sales Funnel Agency", "url": "https://example.org/start-a-sales-funnel-agency/"},
+            {"title": "Build Pipelines", "url": "https://blog.example.org/build-pipelines/"},
         ]}})
         with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "never-forward"}):
             items = search_companies("marketing agency UK", 10)

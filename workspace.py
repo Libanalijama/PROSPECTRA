@@ -10,7 +10,7 @@ import sqlite3
 from uuid import uuid4
 
 from contact_data import (
-    COMPANY_CHANNELS, META, as_dict, as_list, clean, csv_rows, digest, domain, export_csv,
+    COMPANY_CHANNELS, META, as_dict, as_list, clean, csv_rows, digest, domain, export_csv, export_project_csv,
     key, normalize, normalize_fit, norm_value, restricted, safe_url,
 )
 
@@ -181,8 +181,11 @@ class Workspace:
             if version==2:
                 for statement in ADD_RUNS.split(";"):
                     if statement.strip():db.execute(statement)
-                db.execute("PRAGMA user_version=3")
-            elif version!=3:
+                version=3
+            if version==3:
+                db.execute("ALTER TABLE review_runs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execute("PRAGMA user_version=4")
+            elif version!=4:
                 raise ValueError("This workspace requires a newer PROSPECTRA release.")
             db.commit()
 
@@ -195,7 +198,7 @@ class Workspace:
     def call(self,action,payload=None):
         p=as_dict({} if payload is None else payload)
         with closing(self.connect()) as db:
-            db.execute("BEGIN" if action in {"state","export","import-preview","backup"} else "BEGIN IMMEDIATE")
+            db.execute("BEGIN" if action in {"state","export","project","project-export","import-preview","backup"} else "BEGIN IMMEDIATE")
             try:
                 result=self._call(db,action,p)
             except (sqlite3.IntegrityError,KeyError,TypeError,IndexError):
@@ -215,8 +218,29 @@ class Workspace:
             for entry in db.execute("SELECT id,data FROM review_queue WHERE decision='pending' ORDER BY rowid"):
                 row=normalize(json.loads(entry["data"]),suppressed)
                 review.append(dict(row,id=entry["id"],runs=memberships.get(entry["id"],{}),**matcher.resolve(row)))
-            runs=dic(db.execute("SELECT id,kind,time,summary FROM review_runs ORDER BY rowid DESC"))
+            runs=dic(db.execute("""
+                SELECT r.*, COUNT(q.id) AS count,
+                       COUNT(CASE WHEN q.decision='pending' THEN 1 END) AS pending
+                FROM review_runs r LEFT JOIN review_run_items i ON i.run_id=r.id
+                LEFT JOIN review_queue q ON q.id=i.review_id AND q.decision<>'rejected'
+                GROUP BY r.id ORDER BY r.rowid DESC
+            """))
+            earlier=db.execute("""SELECT COUNT(*) FROM review_queue q WHERE decision<>'rejected'
+                AND NOT EXISTS (SELECT 1 FROM review_run_items i WHERE i.review_id=q.id)""").fetchone()[0]
+            if earlier:
+                runs.append(dict(id="earlier", kind="earlier", time="", title="Earlier findings", summary="", count=earlier))
             return dict(leads=leads,review=review,runs=runs,history=self.history(db))
+        if action in {"project","project-export"}:
+            rows=self.project_rows(db,p.get("id"))
+            return {"count":len(rows),"csv":export_project_csv(rows)} if action=="project-export" else {"rows":rows}
+        if action=="project-rename":
+            title=" ".join(clean(p.get("title"),100).split())
+            if not title:
+                raise ValueError("Enter a project name.")
+            changed=db.execute("UPDATE review_runs SET title=? WHERE id=?",(title,p.get("id")))
+            if not changed.rowcount:
+                raise ValueError("This search project no longer exists.")
+            return {"title":title}
         if action in {"stage","import","import-preview"}:
             rows=csv_rows(p.get("csv")) if action!="stage" else as_list(p.get("rows"))
             ensure_matching_input(rows)
@@ -224,7 +248,7 @@ class Workspace:
                 return self.preview(db,rows)
             run = p.get("run")
             if action=="import":
-                run = {"id": uid(), "kind": "import"}
+                run = {"id": uid(), "kind": "import", "title": clean(p.get("title"),100)}
             return self.stage(db,rows,run)
         if action=="review":
             return self.review(db,p)
@@ -250,7 +274,7 @@ class Workspace:
             self.event(db,"Suppression","Blocked a contact value across the workspace.")
             return {"suppressed":True}
         if action=="backup":
-            return {"backup":{"format":"prospectra-local","version":3,"tables":{t:dic(db.execute(f"SELECT * FROM {t}")) for t in TABLES}}}
+            return {"backup":{"format":"prospectra-local","version":4,"tables":{t:dic(db.execute(f"SELECT * FROM {t}")) for t in TABLES}}}
         if action=="restore":
             return self.restore(db,p.get("backup"))
         if action=="history":
@@ -324,6 +348,26 @@ class Workspace:
             if r["id"]==lead_id:return r
         raise ValueError("The selected lead no longer exists.")
 
+    def project_rows(self, db, run_id):
+        if run_id=="earlier":
+            entries=db.execute("""SELECT q.* FROM review_queue q WHERE decision<>'rejected'
+                AND NOT EXISTS (SELECT 1 FROM review_run_items i WHERE i.review_id=q.id) ORDER BY q.rowid""")
+        else:
+            if not db.execute("SELECT 1 FROM review_runs WHERE id=?",(run_id,)).fetchone():
+                raise ValueError("This search project no longer exists.")
+            entries=db.execute("""SELECT q.* FROM review_run_items i JOIN review_queue q ON q.id=i.review_id
+                WHERE i.run_id=? AND q.decision<>'rejected' ORDER BY i.position""",(run_id,))
+        marks=self.marks(db)
+        saved={lead["id"]:lead for lead in self.leads(db)}
+        rows=[]
+        for entry in entries:
+            row=normalize(json.loads(entry["data"]),marks)
+            if entry["decision"]=="accepted":
+                retained=saved.get(entry["lead_id"],{}).get("contacts",[])
+                row["contacts"]=[contact for contact in row["contacts"] if contact in retained]
+            rows.append(dict(row,id=entry["id"],decision=entry["decision"],lead_id=entry["lead_id"]))
+        return rows
+
     def preview(self,db,rows):
         matcher=Matches(self.leads(db))
         suppressed=self.marks(db)|explicit_suppressions(rows)
@@ -350,6 +394,7 @@ class Workspace:
         marks=self.marks(db)
         ids=[]
         pending=[]
+        members=[]
         rejected={decision_key(json.loads(r[0])) for r in db.execute("SELECT data FROM review_queue WHERE decision='rejected'")}
         for raw in rows:
             if raw.get("skip_reason"):continue
@@ -361,9 +406,13 @@ class Workspace:
             if cursor.rowcount:
                 ids.append(qid)
                 pending.append(qid)
+                members.append(qid)
             elif run:
-                prior=db.execute("SELECT id FROM review_queue WHERE fingerprint=? AND decision='pending'",(signature,)).fetchone()
-                if prior:pending.append(prior["id"])
+                prior=db.execute("SELECT id,decision FROM review_queue WHERE fingerprint=? AND decision<>'rejected'",(signature,)).fetchone()
+                if prior:
+                    members.append(prior["id"])
+                    if prior["decision"]=="pending":
+                        pending.append(prior["id"])
         run_id=""
         if run:
             run=as_dict(run)
@@ -372,10 +421,11 @@ class Workspace:
             if not re.fullmatch(r"[0-9a-f]{32}",run_id) or not kind:
                 raise ValueError("This review run is invalid.")
             summary=clean(run.get("summary"),500)
+            title=" ".join(clean(run.get("title"),100).split())
             now=datetime.now(timezone.utc).isoformat(timespec="seconds")
-            db.execute("INSERT INTO review_runs VALUES (?,?,?,?)",(run_id,kind,now,summary))
+            db.execute("INSERT INTO review_runs VALUES (?,?,?,?,?)",(run_id,kind,now,summary,title))
             db.executemany("INSERT INTO review_run_items VALUES (?,?,?)",
-                          ((run_id,qid,index) for index,qid in enumerate(dict.fromkeys(pending))))
+                          ((run_id,qid,index) for index,qid in enumerate(dict.fromkeys(members))))
         if ids:self.event(db,"Review",f"Staged {len(ids)} candidate(s).")
         return {"ids":ids,"count":len(ids),"pending_count":len(set(pending)),"run_id":run_id,"skipped":len(rows)-len(ids)}
 
@@ -470,6 +520,7 @@ class Workspace:
         if entry["decision"]==decision:return {"lead_id":entry["lead_id"],"decision":decision}
         if entry["decision"]!="pending":raise ValueError("This candidate was already reviewed.")
         lid=None
+        data=entry["data"]
         if choice=="accept":
             raw=json.loads(entry["data"])
             edits=as_dict(p.get("edits",{}))
@@ -507,7 +558,8 @@ class Workspace:
                         same_people.add(other["person_id"])
                 if len(same_people)==1:person_id=same_people.pop()
             lid=self.accept(db,r,target,resolution=="separate",person_id)
-        db.execute("UPDATE review_queue SET decision=?,lead_id=? WHERE id=?",(decision,lid,entry["id"]))
+            data=pack(r)
+        db.execute("UPDATE review_queue SET decision=?,lead_id=?,data=? WHERE id=?",(decision,lid,data,entry["id"]))
         self.event(db,"Review",f"Candidate {decision}.")
         return {"lead_id":lid,"decision":decision}
 
@@ -539,11 +591,14 @@ class Workspace:
             for r in rows:
                 if r.get("id"):r["source_ids"]={"source_id":r["id"]}
             return dict(self.stage(db,rows),restored=True,legacy=True)
-        if backup.get("format")!="prospectra-local" or backup.get("version") not in {2,3}:
+        if backup.get("format")!="prospectra-local" or backup.get("version") not in {2,3,4}:
             raise ValueError("Choose a PROSPECTRA workspace backup.")
         tables=as_dict(backup.get("tables"))
         if backup.get("version")==2 and not RUN_TABLES.intersection(tables):
             tables=dict(tables,review_runs=[],review_run_items=[])
+        if backup.get("version") in {2,3} and "review_runs" in tables:
+            tables=dict(tables,review_runs=[{"title":"",**as_dict(row)}
+                        for row in as_list(tables["review_runs"],200000)])
         if set(tables)==set(TABLES)-{"record_sources"}:
             tables=dict(tables,record_sources=[dict(lead_id=r["id"],data=pack(dict(source=r["source"],url=r["source_url"],date=r["observed"],source_ids=json.loads(r["source_ids"])))) for r in as_list(tables["leads"],200000)])
         if set(tables)!=set(TABLES):raise ValueError("Incomplete workspace backup.")
