@@ -127,7 +127,8 @@ class ResearchWithReaderTest(unittest.TestCase):
                                   "observations": PAGES})
         request = Mock(side_effect=error) if error else fake_codex(response)[0]
         events = []
-        with patch.object(research_agent, "codex_executable", return_value="/usr/local/bin/codex"), \
+        with patch.object(research_agent, "generate_terms", return_value={}), \
+                patch.object(research_agent, "codex_executable", return_value="/usr/local/bin/codex"), \
                 patch.object(research_agent, "codex_request", request):
             result = research(dict(BRIEF, ai_review="on", max_sites="10", discovery="local"), events.append,
                               lambda _: {"items": []}, lambda _: {"items": [self.ITEM]}, scan, False)

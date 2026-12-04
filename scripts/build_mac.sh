@@ -29,7 +29,7 @@ mkdir -p "$bundle/Contents/MacOS" "$resources/service/web" "$stage/Prospectra.ic
 cp "$project/mac/Info.plist" "$bundle/Contents/Info.plist"
 cp -R "$project/mac/runtime-notices" "$resources/Runtime notices"
 # Copy only shipping service code, web assets, and the standard library.
-for name in app.py local_service.py jobs.py workspace.py contact_data.py demo_sources.py source_guide.py firecrawl_reader.py research_agent.py web_discovery.py fetch_public_pages.py analyse_pilot.py; do
+for name in app.py local_service.py jobs.py workspace.py contact_data.py demo_sources.py source_guide.py firecrawl_reader.py research_agent.py web_discovery.py fetch_public_pages.py analyse_pilot.py page_reader.py people_finder.py; do
   cp "$project/$name" "$resources/service/"
 done
 cp "$project"/web/{index.html,app.js,style.css} "$resources/service/web/"
@@ -41,6 +41,6 @@ iconutil -c icns "$stage/Prospectra.iconset" -o "$resources/Prospectra.icns"
 # The runtime ships with upstream signatures. Re-seal the final app for local distribution.
 codesign --force --deep --sign - "$bundle"
 codesign --verify --strict --deep "$bundle"
-"$resources/python/bin/python3.13" -B -E -s -c 'import ssl, sqlite3, urllib.request'
+(cd "$resources/service" && "$resources/python/bin/python3.13" -B -E -s -c 'import app, ssl, sqlite3')
 mv "$bundle" "$app"
 echo "$app"

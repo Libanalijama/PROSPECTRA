@@ -89,3 +89,7 @@ A live run used Codex web search on the reported UK CRM and funnels brief withou
 Finder supplied a system-only executable path, so the installed npm Codex CLI could not start Node.js. Reproducing the failure and adding the package directories restored the existing ChatGPT login. All 44 automated tests passed, including the Finder executable path and separate source requirements for inferred industry and geography. The extracted Apple Silicon archive passed signature checks.
 
 The packaged service ran under Finder's executable path in an isolated workspace. Codex planned the UK trades brief without a supplied industry and performed 12 live search queries. The app checked 20 sites, found six companies with published outreach routes, and left one other finding for research. The browser opened the sourced outreach table and downloaded its CSV.
+
+## Named decision-makers and AI page review in 1.4.3
+
+All 80 automated tests passed, including the decision-maker and AI page review fixtures. The Apple Silicon archive passed extraction and signature checks. Its bundled Python imported the app, page reviewer, and decision-maker finder. The packaged demo completed contact review and CSV export after restart. An isolated copy of an existing workspace opened with the same projects, review items, and leads.
