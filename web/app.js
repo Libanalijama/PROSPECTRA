@@ -6,7 +6,7 @@ const MODES = {research:"Lead research",catalog:"UK source guide",scan:"Company 
 const ANIMATION_DIRECTORY = "https://animstudios.org/";
 const DEMO_DIRECTORY = "https://directory.prospectra.example/members";
 const PAGE_SIZE = 30;
-const CHANNELS = ["Company inbox","Department inbox","Company phone","Named work email","Direct business phone","Unconfirmed business email","Unconfirmed phone","Business form","Professional profile"];
+const CHANNELS = ["Company inbox","Department inbox","Company phone","Named work email","Predicted work email","Direct business phone","Unconfirmed business email","Unconfirmed phone","Business form","Professional profile"];
 const ICONS = {
   discover:'<circle cx="12" cy="12" r="9"/><path d="m16.4 7.6-2.8 6-6 2.8 2.8-6z"/>',
   review:'<path d="m3 13 3-7h12l3 7v5H3z"/><path d="M3 13h5l1.5 2h5L16 13h5"/>',
@@ -142,17 +142,24 @@ const discoveryHelp={
 function discoverForm(){
   const values=searchParams[mode];let fields="",help="",submit="",extras="",advanced="";
   if(mode==="research"){
-    const source=values.discovery==="codex"&&!codexAvailable?"web":values.discovery||"web";
+    const source=values.discovery==="codex"&&!codexAvailable?"web":values.discovery||(codexAvailable?"codex":"web");
+    const saved="people_search" in values;
+    const people=saved?(values.people_search==="deep"&&!codexAvailable?"registry":values.people_search):(codexAvailable?"deep":"registry");
+    const checkEmail=saved?values.check_email==="on":true;
+    const aiReview=saved?values.ai_review==="on":true;
     fields=`<label class="field wide">What do you sell?<textarea rows="3" name="product" required maxlength="1000" placeholder="e.g. Scheduling software for animation studios managing several productions">${escape(values.product||"")}</textarea></label>`+
       field("Location (optional)","location",values.location,"e.g. United Kingdom")+
       `<label class="field">Websites to check<select name="max_sites">${[10,20,40,100,200,300].map(n=>option(String(n),`Up to ${n}`,values.max_sites||"100")).join("")}</select><span class="meta">Results save as each batch finishes.</span></label>`+
-      `<label class="field wide">Discovery source<select name="discovery" aria-describedby="discovery-help">${option("web","Web search with Firecrawl",source)}${codexAvailable?option("codex","Web search with Codex",source):""}${option("local","UK guide and directories",source)}</select><span id="discovery-help" class="meta">${escape(discoveryHelp[source])}</span></label>`;
+      `<label class="field wide">Discovery source<select name="discovery" aria-describedby="discovery-help">${option("web","Web search with Firecrawl",source)}${codexAvailable?option("codex","Web search with Codex",source):""}${option("local","UK guide and directories",source)}</select><span id="discovery-help" class="meta">${escape(discoveryHelp[source])}</span></label>`+
+      `<label class="field wide">Find decision-makers<select name="people_search">${codexAvailable?option("deep","Deep web search, Companies House and websites",people):""}${option("registry","Companies House and company websites",people)}${option("","Company contacts only",people)}</select><span class="meta">Deep search uses your Codex sign-in. Every name, email and number links to the page that published it.</span></label>`+
+      (codexAvailable?`<label class="field wide check-field"><input type="checkbox" name="ai_review"${aiReview?" checked":""}> Read each website with AI to judge fit and find the team<span class="meta">Sends the text of pages already read to OpenAI through your Codex sign-in. Every match quotes the page.</span></label>`:"")+
+      `<label class="field wide check-field"><input type="checkbox" name="check_email"${checkEmail?" checked":""}> Check predicted work emails with each company's mail server<span class="meta">Confirms the mailbox exists without sending a message.</span></label>`;
     advanced=field("Target industry (optional)","industry",values.industry,"e.g. Digital marketing agencies")+
       field("Decision-maker role (optional)","role",values.role,"Inferred from your brief")+field("Buying signal (optional)","signals",values.signals,"e.g. Hiring a CRM specialist")+
       field("Project name (optional)","title",values.title,"e.g. UK CRM agencies",{wide:true})+
       field("Trade directory URL (optional)","url",values.url,"https://association.org/members",{wide:true})+
       `<div class="wide firecrawl-key" ${source==="web"?"":"hidden"}>${field("Firecrawl API key (optional)","firecrawl_key","","For larger web searches",{type:"password",secret:true,wide:true})}</div>`+
-      (codexAvailable?`<label class="field wide">Research planner<select name="planner" aria-describedby="planner-privacy">${option("local","On this Mac",values.planner||"local")}${option("codex","Codex CLI via ChatGPT",values.planner||"local")}</select><span id="planner-privacy" class="meta">Choosing Codex sends your brief and criteria to OpenAI. Your saved lead records and contact evidence stay on this Mac.</span></label>`:"");
+      (codexAvailable?`<label class="field wide">Research planner<select name="planner" aria-describedby="planner-privacy">${option("codex","Codex CLI via ChatGPT",values.planner||"codex")}${option("local","On this Mac",values.planner||"codex")}</select><span id="planner-privacy" class="meta">Choosing Codex sends your brief and criteria to OpenAI. Your saved lead records and contact evidence stay on this Mac.</span></label>`:"");
     submit="Research leads";
   }else if(mode==="catalog"){
     fields=field("Industry or sector","sector",values.sector,"e.g. Film & TV")+field("Location","location",values.location,"e.g. Bristol")+field("Target role","role",values.role,"e.g. Producer")+field("Company keyword","query",values.query,"Company name");
@@ -190,7 +197,7 @@ function jobPanel(){
   const limited=Boolean(j.search_warning);
   const label=failed?"Research stopped":pending?(j.status==="queued"?"Research queued":"Research in progress"):limited?"Web search stopped early":"Research complete";
   const count=j.pending_count??j.count??0;
-  const current=j.stats?.budget?`${j.stats.checked} sites checked · ${j.stats.discovered} found · ${j.stats.outreach} outreach leads · ${j.stats.queries} searches`:"Checking the selected source…";
+  const current=j.stats?.budget?`${j.stats.people||0} people with contacts · ${j.stats.checked} sites checked · ${j.stats.discovered} found · ${j.stats.outreach} outreach leads · ${j.stats.queries} searches`:"Checking the selected source…";
   const detail=failed?(j.error||"The source could not be read."):(pending?current:(j.summary||`${count} ${count===1?"candidate":"candidates"} sent to review.`));
   const actions=pending||failed?(j.checkpoints?button("View results so far","open-project","",{icon:"review",id:j.id}):""):
     button(limited?"Open partial results":"Open project","open-project","",{icon:"review",id:j.id});
@@ -219,8 +226,18 @@ function contactRoutes(entries){
 }
 function contactOrder(contact){
   if(/^(Named work email|Direct business phone)$/.test(contact.type))return 0;
-  if(/^(Company inbox|Department inbox|Company phone)$/.test(contact.type))return 1;
-  return 2;
+  if(contact.type==="Predicted work email")return contact.confidence==="Verified"?0:1;
+  if(/^(Company inbox|Department inbox|Company phone)$/.test(contact.type))return 2;
+  return 3;
+}
+function confidenceChip(c){
+  if(c.type!=="Predicted work email")return c.line==="Mobile"?chip("Mobile","green"):"";
+  return chip(c.confidence||"Best guess",c.confidence==="Verified"?"green":"amber");
+}
+function routeLabel(route){
+  const c=route.contact;
+  if(c.type==="Predicted work email")return "Predicted from "+(c.confidence==="Company pattern"?"company pattern":"name");
+  return officeLabels(route)||c.type;
 }
 function primaryEvidence(route){
   return route.entries.find(c=>c.office)||route.entries.find(c=>/\/(?:contact(?:-us)?|get-in-touch)(?:[/?#]|$)/i.test(c.url||""))||route.contact;
@@ -229,7 +246,7 @@ function officeLabels(route){
   return [...new Set(route.entries.map(c=>c.office).filter(Boolean))].map(office=>office+" office").join(" / ");
 }
 function signalDetails(c){
-  const fields=[["Office",c.office],["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
+  const fields=[["Confidence",c.confidence],["Line",c.line],["Office",c.office],["Scope",c.scope],["Source type",c.source_type],["Format",c.format],["Ownership evidence",c.ownership],["Deliverability",c.deliverability],["Permitted use",c.permitted_use],["Licence scope",c.licence_scope]];
   return `<details><summary>Verification details</summary><dl>${fields.filter(([,value])=>value).map(([label,value])=>`<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`).join("")}</dl></details>`;
 }
 function evidence(route,selectable){
@@ -238,7 +255,7 @@ function evidence(route,selectable){
   const additional=others.length?`<details><summary>${others.length} more ${others.length===1?"observation":"observations"}</summary>${others.map(item=>`<div class="role-claim"><div class="meta">${escape([item.source_type,dateLabel(item.date)].filter(Boolean).join(" · "))}</div>${item.excerpt&&item.type!=="Business form"?`<p>${escape(item.excerpt)}</p>`:""}${safeLink(item.url,"View source")}${signalDetails(item)}</div>`).join("")}</details>`:"";
   const clickable=c.type==="Business form"?safeLink(c.value,"Open enquiry form"):c.type==="Professional profile"?safeLink(c.value,"Open professional profile"):"";
   const excerpt=c.type==="Business form"?"":c.excerpt;
-  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([officeLabels(route),c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${excerpt?`<p>${escape(excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
+  return `<div class="evidence"><div class="evidence-line">${selectable?`<input class="candidate-channel" type="checkbox" value="${route.indexes.join(",")}" aria-label="Keep ${escape(c.type)} ${escape(c.value)}" checked>`:""}<div class="grow">${chip(c.type,/Named|Direct/.test(c.type)?"green":"")}${confidenceChip(c)}<strong>${clickable||escape(c.value)}</strong><div class="meta">${escape([officeLabels(route),c.status,dateLabel(c.date)].filter(Boolean).join(" · "))}</div>${excerpt?`<p>${escape(excerpt)}</p>`:""}${c.url?`<div class="meta">${safeLink(c.url,"View source")}</div>`:""}${signalDetails(c)}${additional}</div></div></div>`;
 }
 function evidenceList(routes,selectable){
   const forms=routes.filter(route=>route.contact.type==="Business form");
@@ -305,7 +322,7 @@ function showProjects(){
 function contactCells(routes, kind){
   const cells=routes.filter(({contact})=>kind==="email"?/inbox|email/i.test(contact.type):/phone/i.test(contact.type));
   if(!cells.length)return '<span class="meta">—</span>';
-  return cells.map(route=>`<div class="route-cell"><strong>${escape(route.contact.value)}</strong><span class="meta">${escape(officeLabels(route)||route.contact.type)}</span></div>`).join("");
+  return cells.map(route=>`<div class="route-cell"><strong>${escape(route.contact.value)}</strong>${confidenceChip(route.contact)}<span class="meta">${escape(routeLabel(route))}</span></div>`).join("");
 }
 function tableSources(r,routes){
   const entries=new Map();
@@ -316,7 +333,7 @@ function tableSources(r,routes){
     if(c.type==="Business form"&&[...entries.values()].some(labels=>labels.has("Enquiry form")))continue;
     const url=c.url||(["Business form","Professional profile"].includes(c.type)?c.value:"");
     if(!url)continue;
-    const kind=c.type==="Business form"?"Enquiry form":c.type==="Professional profile"?"Professional profile":/phone/i.test(c.type)?"Phone source":"Email source";
+    const kind=c.type==="Business form"?"Enquiry form":c.type==="Professional profile"?"Professional profile":c.type==="Predicted work email"?"Name source":/phone/i.test(c.type)?"Phone source":"Email source";
     if(!entries.has(url))entries.set(url,new Set());
     entries.get(url).add(kind);
   }
@@ -334,11 +351,12 @@ function reviewView(){
   const scoped=projectRows||[];
   const fallbackCount=scoped.filter(r=>!outreachContact(r)).length;
   const readyCount=scoped.length-fallbackCount;
-  const filter=reviewContactFilter||(["research","scan"].includes(group.kind)?"direct":"all");
-  const entries=scoped.filter(r=>filter==="all"||(filter==="named"?!!r.name:
+  const peopleCount=scoped.filter(r=>r.name&&outreachContact(r)).length;
+  const filter=reviewContactFilter||(["research","scan"].includes(group.kind)?(peopleCount?"people":"direct"):"all");
+  const entries=scoped.filter(r=>filter==="all"||(filter==="named"?!!r.name:filter==="people"?r.name&&outreachContact(r):
     filter==="direct"?outreachContact(r):!outreachContact(r)));
   const rows=entries.map(r=>{
-    const channels=filter==="direct"?r.outreach:contacts(r);
+    const channels=filter==="direct"||filter==="people"?r.outreach:contacts(r);
     const routes=contactRoutes(channels);
     return `<tr class="review-row"><td><h3>${escape(r.company)}</h3><p class="meta">${escape(r.location||r.sector||"")}</p></td>
       <td>${r.name?`<strong>${escape(r.name)}</strong><p class="meta">${escape(r.role||"")}</p>`:'<span class="meta">Company contact</span>'}</td>
@@ -347,9 +365,9 @@ function reviewView(){
       ${r.decision==="accepted"?button("Open lead","open","xs",{id:r.lead_id}):button("Review","inspect-review","xs",{id:r.id})}</td></tr>`;
   }).join("");
   const controls=`<div class="review-controls"><label class="field">Show<select id="review-contact-filter">
-    ${option("direct",`Outreach leads (${readyCount})`,filter)}${option("other",`Research only (${fallbackCount})`,filter)}
+    ${option("people",`People to contact (${peopleCount})`,filter)}${option("direct",`All outreach leads (${readyCount})`,filter)}${option("other",`Research only (${fallbackCount})`,filter)}
     ${option("all","All findings",filter)}${option("named","Named people",filter)}</select></label>
-    ${filter!=="direct"&&scoped.length?button("Download all findings CSV","project-research-export","",{id:group.id,icon:"download"}):""}</div>`;
+    ${!["direct","people"].includes(filter)&&scoped.length?button("Download all findings CSV","project-research-export","",{id:group.id,icon:"download"}):""}</div>`;
   const actions=(group.id==="earlier"?"":button("Rename","rename-project","",{id:group.id,icon:"edit"}))+
     button("Download outreach CSV","project-export","primary",{id:group.id,icon:"download",disabled:!readyCount});
   const summary=group.kind==="research"&&!group.summary.includes("with no readable pages")?
@@ -358,7 +376,7 @@ function reviewView(){
     heading(projectTitle(group),group.title?runLabel(group):"",actions)+
     `<section class="panel" id="project-body">${projectRows===null?'<p class="pad" role="status">Opening project…</p>':controls}${summary?`<p class="meta review-summary">${escape(summary)}</p>`:""}`+
     (rows?`<div class="table-scroll"><table class="review-table"><thead><tr><th>Company</th><th>Person / role</th><th>Email</th><th>Phone</th><th>Sources</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>`:
-    projectRows===null?"":empty("review",filter==="direct"&&fallbackCount?"No outreach leads in this search":scoped.length?"No results in this view":"No results in this project",
+    projectRows===null?"":empty("review",filter==="people"?"No named people with contact details yet":filter==="direct"&&fallbackCount?"No outreach leads in this search":scoped.length?"No results in this view":"No results in this project",
       filter==="direct"&&fallbackCount?"Open Research only to see the findings and their sources.":scoped.length?"Choose another contact view.":""))+"</section>";
 }
 function openReview(id){

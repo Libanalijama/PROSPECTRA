@@ -16,6 +16,7 @@ from fetch_public_pages import Collector, canonical, failure_message, collect as
 from source_guide import ANIMATION_DIRECTORY, animation_directory, search_catalog
 from firecrawl_reader import FirecrawlReader, executable
 from research_agent import research
+from people_finder import company_numbers
 import demo_sources
 import http.client
 
@@ -249,9 +250,10 @@ def scan_site(payload, progress=None, include_observations=False):
         sources = claims.get(key, [])
         if contacts or sources:
             named.append({"name":name, "role":title, "role_source_url":sources[0]["url"] if sources else "",
-                          "role_claims":sources, "contacts":contacts})
+                          "role_origin":"Company website" if sources else "", "role_claims":sources, "contacts":contacts})
     result = {"company":company, "company_contacts":contact_evidence([r for r in evidence if not r["lead_id"]]),
-              "people":named, "pages":[{"url":p["url"], "status":p["status"]} for p in pages]}
+              "people":named, "pages":[{"url":p["url"], "status":p["status"]} for p in pages],
+              "registry_numbers":company_numbers([line for page in readable for _, line in lines_for(page)])}
     if not result["company_contacts"] and not any(person["contacts"] for person in named):
         result["summary"] = ("No published contact evidence appeared in the pages read."
                              if readable else "No public pages could be read. Open the fetch attempts for details.")

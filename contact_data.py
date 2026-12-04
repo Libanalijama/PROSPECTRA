@@ -11,18 +11,22 @@ from urllib.parse import urlsplit, urlunsplit
 from analyse_pilot import GENERIC, PERSONAL, fold, same_mailbox_owner
 
 COMPANY_CHANNELS = {"Company inbox", "Department inbox", "Company phone", "Business form"}
-PERSON_CHANNELS = {"Named work email", "Direct business phone", "Professional profile"}
+PERSON_CHANNELS = {"Named work email", "Predicted work email", "Direct business phone", "Professional profile"}
+EMAIL_CONFIDENCE = ("Verified", "Company pattern", "Best guess")
+REGISTER_HOST = "find-and-update.company-information.service.gov.uk"
+ROLE_ORIGINS = {"Company website", "Companies House", "Web search"}
 CHANNEL_TYPES = COMPANY_CHANNELS | PERSON_CHANNELS | {"Unconfirmed phone","Unconfirmed business email"}
 EMAIL = re.compile(r"[^@\s<>,;]+@(?:[a-z0-9-]+\.)+[a-z]{2,63}", re.I)
 PHONE = re.compile(r"\+?[\d(). \-]{7,35}(?:\s*(?:x|ext\.?)\s*\d{1,7})?", re.I)
 COMPANY_NAMES = ("company", "organisation", "organization", "company_name", "listed_company", "company_as_supplied")
 SOURCE_IDS = ("source_id", "source_record_ids", "company_id", "person_id", "relationship_ids", "pilot_id")
 META = ("company", "name", "role", "website", "sector", "location", "registry_number", "source",
-        "source_url", "role_source_url", "observed", "relationship", "relationship_status", "permitted_use")
+        "source_url", "role_source_url", "observed", "relationship", "relationship_status", "permitted_use", "role_origin")
 CSV_COLUMNS = ["lead_id", "company", "name", "role", "website", "location", "sector", "registry_number",
                "company_email", "company_phone", "company_phone_offices", "named_work_email", "direct_business_phone", "unconfirmed_phone",
                "business_form", "linkedin", "source_url", "contact_evidence_json", "role_claims_json",
-               "source_ids_json", "role_status", "unconfirmed_business_email", "record_sources_json"]
+               "source_ids_json", "role_status", "unconfirmed_business_email", "record_sources_json",
+               "predicted_work_email", "email_confidence", "mobile_phone", "tps_status"]
 
 def clean(value, limit=300):
     if value is None:
@@ -86,21 +90,43 @@ def misattributed_person(row):
                 or employer_mismatch(role,row["company"],row.get("website",""))))
 
 
+def trusted_role(row, host):
+    """A role must come from the company's own site, the official register, or a grounded web result."""
+    role_url = row.get("role_source_url") or ""
+    origin = row.get("role_origin") or ""
+    if not (row.get("role") and host and role_url):
+        return False
+    if origin == "Companies House":
+        return domain(role_url) == REGISTER_HOST
+    if origin == "Web search":
+        return True
+    return domain(role_url)==host and person_source(role_url)
+
+
+def web_result(contact):
+    return contact.get("source_type") == "Web search result"
+
+
 def outreach_contacts(row):
     named = bool(row.get("name"))
     host = domain(row.get("website",""))
     if row.get("held") or misattributed_person(row):
         return []
-    if named:
-        role_url = row.get("role_source_url") or ""
-        if not (row.get("role") and host and role_url and domain(role_url)==host and person_source(role_url)):
-            return []
-    types = {"Named work email", "Direct business phone"} if named else COMPANY_CHANNELS - {"Business form"}
+    if named and not trusted_role(row, host):
+        return []
+    types = {"Named work email", "Predicted work email", "Direct business phone"} if named else COMPANY_CHANNELS - {"Business form"}
+    def email_owner(c):
+        if c["type"] not in {"Named work email", "Predicted work email"}:
+            return True
+        if domain("https://" + c["value"].rsplit("@",1)[-1])!=host:
+            return False
+        return c["type"]=="Predicted work email" or same_mailbox_owner(c["value"],row["name"])
     return [c for c in row["contacts"] if c["type"] in types and c.get("url")
-            and c.get("ownership")!="Unconfirmed" and re.search(r"published|source.attributed", c.get("status",""), re.I)
-            and (not named or (domain(c["url"])==host and person_source(c["url"])))
-            and (c["type"]!="Named work email" or (
-                domain("https://" + c["value"].rsplit("@",1)[-1])==host and same_mailbox_owner(c["value"],row["name"])))]
+            and c.get("ownership")!="Unconfirmed"
+            and (c["type"]=="Predicted work email" or re.search(r"published|source.attributed", c.get("status",""), re.I))
+            and (not named or c["type"]=="Predicted work email" or web_result(c)
+                 or (domain(c["url"])==host and person_source(c["url"])))
+            and email_owner(c)]
 
 
 def outreach_rows(rows):
@@ -161,6 +187,19 @@ def as_list(value,limit=10000):
         raise ValueError(f"Expected a list containing up to {limit:,} items.")
     return value
 
+def phone_line(value):
+    """UK mobiles start 07 (or +44 7). Everything else is treated as a landline."""
+    number = re.sub(r"\D", "", re.sub(r"\(0\)", "", value))
+    if number.startswith("44"):
+        number = "0" + number[2:]
+    return "Mobile" if number.startswith("07") and len(number) == 11 else "Landline" if number.startswith("0") else ""
+
+
+def uk_phone(value):
+    number = re.sub(r"\D", "", value)
+    return number.startswith(("0", "44"))
+
+
 def normalized_contact(raw, row, suppressed):
     c=as_dict(raw)
     t=clean(c.get("type"))
@@ -169,7 +208,7 @@ def normalized_contact(raw, row, suppressed):
         return None
     if t in PERSON_CHANNELS and not row["name"]:
         return None
-    if t in {"Company inbox","Department inbox","Named work email","Unconfirmed business email"}:
+    if t in {"Company inbox","Department inbox","Named work email","Predicted work email","Unconfirmed business email"}:
         value=value.casefold()
         if not EMAIL.fullmatch(value) or value.rsplit("@",1)[-1] in PERSONAL:
             return None
@@ -184,19 +223,30 @@ def normalized_contact(raw, row, suppressed):
         return None
     url=safe_url(c.get("url"))
     status=clean(c.get("status")) or "Supplied; unconfirmed"
+    predicted = t=="Predicted work email"
+    if predicted and not url:
+        return None
     # A label in a spreadsheet is not evidence of direct phone ownership.
     public = bool(url and re.search(r"published|source.attributed", status,re.I))
     if t=="Direct business phone" and not public:
         t="Unconfirmed phone"
     ownership=clean(c.get("ownership") or c.get("ownership_status")) if public else ""
     scope="company" if t in COMPANY_CHANNELS else "person" if row["name"] else "unconfirmed"
-    evidence = dict(type=t,value=value,url=url,date=clean(c.get("date") or row["observed"],32),status=status if public else "Supplied; unconfirmed",
+    if predicted:
+        ownership = "Predicted for named person"
+    evidence = dict(type=t,value=value,url=url,date=clean(c.get("date") or row["observed"],32),status=status if public or predicted else "Supplied; unconfirmed",
         source_type=clean(c.get("source_type") or row["source"]),scope=scope,format="Valid syntax",
         ownership=ownership or ("Published attribution" if public else "Unconfirmed"),
-        deliverability="Unchecked",permitted_use=clean(c.get("permitted_use") or row.get("permitted_use")) or "Unassessed",
+        deliverability=clean(c.get("deliverability"),80) or "Unchecked" if predicted else "Unchecked",
+        permitted_use=clean(c.get("permitted_use") or row.get("permitted_use")) or "Unassessed",
         excerpt=clean(c.get("excerpt"),500),source_ref=clean(c.get("source_ref")),source_lines=clean(c.get("source_lines")),licence_scope=clean(c.get("licence_scope")) or "Unassessed")
     if t=="Company phone" and public and (office := " ".join(clean(c.get("office"),45).split())):
         evidence["office"] = office
+    if predicted:
+        confidence = clean(c.get("confidence"),40)
+        evidence["confidence"] = confidence if confidence in EMAIL_CONFIDENCE else "Best guess"
+    if "phone" in t.casefold() and (line := phone_line(value)):
+        evidence["line"] = line
     return evidence
 
 FIT_LABELS = {"Industry", "Location", "Buyer role", "Buyer workflow", "Buying signal"}
@@ -240,6 +290,8 @@ def normalize(raw,suppressed):
             if value not in r["role_claims"]:
                 r["role_claims"].append(value)
     r["source"]=r["source"] or "Added locally"
+    if r["role_origin"] not in ROLE_ORIGINS:
+        r["role_origin"]=""
     r["observed"]=r["observed"] or date.today().isoformat()
     r["registry_number"]=r["registry_number"].upper()
     r["source_ids"]={k:clean(v,1000) for k,v in as_dict(raw.get("source_ids") or {}).items() if k in SOURCE_IDS and v}
@@ -369,6 +421,19 @@ def phone_office_summary(contacts):
     return " | ".join(dict.fromkeys(f'{c["office"]} office ({c["value"]})' for c in contacts
                                   if c["type"]=="Company phone" and c.get("office")))
 
+def contact_summary(contacts):
+    """Plain columns for the email confidence, mobile numbers and the TPS reminder."""
+    named = [c for c in contacts if c["type"]=="Named work email"]
+    predicted = [c for c in contacts if c["type"]=="Predicted work email"]
+    phones = [c for c in contacts if "phone" in c["type"].casefold()]
+    confidence = "Published" if named else " | ".join(dict.fromkeys(c.get("confidence","Best guess") for c in predicted))
+    return {"predicted_work_email": " | ".join(dict.fromkeys(c["value"] for c in predicted)),
+            "email_confidence": confidence,
+            "mobile_phone": " | ".join(dict.fromkeys(c["value"] for c in phones if c.get("line")=="Mobile")),
+            # PECR: screen UK numbers against the TPS/CTPS registers before any marketing call.
+            "tps_status": "Not checked" if any(uk_phone(c["value"]) for c in phones) else ""}
+
+
 def export_csv(rows):
     buf=io.StringIO(newline="")
     writer=csv.DictWriter(buf,CSV_COLUMNS,quoting=csv.QUOTE_ALL)
@@ -382,14 +447,16 @@ def export_csv(rows):
             named_work_email=channels("Named work email"),direct_business_phone=channels("Direct business phone"),
             unconfirmed_phone=channels("Unconfirmed phone"),unconfirmed_business_email=channels("Unconfirmed business email"),record_sources_json=json.dumps(r["record_sources"],ensure_ascii=False),business_form=channels("Business form"),linkedin=channels("Professional profile"),
             contact_evidence_json=json.dumps(r["contacts"],ensure_ascii=False),role_claims_json=json.dumps(r["claims"],ensure_ascii=False),
-            source_ids_json=json.dumps(r["source_ids"],ensure_ascii=False),role_status=r["role_status"])
+            source_ids_json=json.dumps(r["source_ids"],ensure_ascii=False),role_status=r["role_status"],
+            **contact_summary(r["contacts"]))
         writer.writerow({k:safe_cell(v) for k,v in line.items()})
     return "\ufeff"+buf.getvalue()
 
 
 def export_project_csv(rows):
-    fields = ("company", "name", "role", "contact_scope", "company_email", "named_work_email", "email_sources",
-              "company_phone", "direct_business_phone", "company_phone_offices", "phone_sources", "role_source_url",
+    fields = ("company", "name", "role", "contact_scope", "named_work_email", "predicted_work_email", "email_confidence",
+              "mobile_phone", "direct_business_phone", "tps_status", "company_email", "company_phone", "company_phone_offices",
+              "email_sources", "phone_sources", "role_source_url", "role_origin",
               "website", "location", "sector", "review_status", "business_form", "linkedin", "source_url", "contact_evidence_json")
     buf = io.StringIO(newline="")
     writer = csv.DictWriter(buf, fields, quoting=csv.QUOTE_ALL)
@@ -408,10 +475,12 @@ def export_project_csv(rows):
                     company_phone_offices=phone_office_summary(contacts),
                     direct_business_phone=join("value", "Direct business phone"),
                     business_form=join("value", "Business form"), linkedin=join("value", "Professional profile"),
-                    email_sources=join("url", "Company inbox", "Department inbox", "Named work email"),
+                    email_sources=join("url", "Company inbox", "Department inbox", "Named work email", "Predicted work email"),
                     phone_sources=join("url", "Company phone", "Direct business phone"),
+                    **contact_summary(contacts),
                     contact_evidence_json=json.dumps([
-                        {key:c[key] for key in ("type","value","url","date","status","office") if key in c} for c in contacts
+                        {key:c[key] for key in ("type","value","url","date","status","office","line","confidence","deliverability")
+                         if key in c} for c in contacts
                     ], ensure_ascii=False))
         writer.writerow({key: safe_cell(value) for key, value in line.items()})
     return "\ufeff" + buf.getvalue()

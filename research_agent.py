@@ -1,6 +1,7 @@
 """Turn a product brief into a bounded, source-backed prospecting run."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from threading import Lock
 import json
 import os
 import re
@@ -11,6 +12,8 @@ from urllib.parse import urlsplit
 from analyse_pilot import EMAIL, PHONE
 from contact_data import clean, outreach_contacts, person_source, safe_url
 from jobs import research_project_title, scan_rows
+import page_reader
+import people_finder
 from source_guide import ANIMATION_DIRECTORY
 from web_discovery import DiscoveryError, company_hits, editorial_page, public_words, search_companies
 
@@ -22,7 +25,7 @@ SITES_PER_CHECKPOINT = 12
 UK_CITIES = ("london", "manchester", "bristol", "birmingham", "leeds", "glasgow", "edinburgh",
              "cardiff", "belfast", "nottingham", "brighton", "liverpool", "sheffield", "newcastle", "reading",
              "cambridge", "oxford", "southampton", "leicester", "york", "bath", "norwich", "derby")
-MAX_PERSON_CANDIDATES = 4
+MAX_PERSON_CANDIDATES = 6
 MAX_TERMS = 4
 INDUSTRY_ALIASES = {
     "marketing": ("marketing agency", "digital marketing", "marketing services", "marketing consultancy",
@@ -52,6 +55,12 @@ COMPANY_LOCATION = re.compile(r"\b(?:\bbased in\b|headquartered in|our (?:office
                               r"\b(?:office|headquarters)\s*[:·]",re.I)
 PLAN_FIELDS = ("industries", "roles", "workflows", "signals")
 WEB_SOURCES = {"web": "Firecrawl web search", "codex": "Codex web search"}
+PEOPLE_MODES = {"deep", "registry"}
+PEOPLE_SEARCH_BATCH = 3
+PEOPLE_SEARCHES_AT_ONCE = 2
+READER_BATCH = 4
+FIT_WEIGHTS = {"Industry": 3, "Location": 2, "Buyer role": 2, "Buyer workflow": 2, "Buying signal": 1}
+CRITERION_KEYS = {"Industry": "industry", "Location": "location", "Buyer workflow": "workflow", "Buying signal": "signal"}
 
 
 def planner_executable():
@@ -81,7 +90,7 @@ def codex_executable():
                  and p.is_file() and os.access(p, os.X_OK)), None)
 
 
-def codex_request(prompt, schema, search=False):
+def codex_request(prompt, schema, search=False, timeout=None):
     binary = codex_executable()
     if not binary:
         raise DiscoveryError("Install Codex CLI and sign in to use Codex web search.")
@@ -107,7 +116,7 @@ def codex_request(prompt, schema, search=False):
             with (Path(folder) / "events.jsonl").open("w+", encoding="utf-8") as events:
                 subprocess.run([*command, "-"], cwd=folder, env=env, input=prompt, text=True,
                                stdout=events if search else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=120 if search else 50, check=True)
+                               timeout=timeout or (120 if search else 50), check=True)
                 if answer.stat().st_size > 65536 or os.fstat(events.fileno()).st_size > 16_000_000:
                     raise ValueError("Response exceeded the size limit.")
                 data = json.loads(answer.read_text(encoding="utf-8"))
@@ -348,10 +357,19 @@ def fit_for(item, result, plan, person=None):
     matches = []
     score = 0
     possible = 0
+    registered_director = bool(person and (person.get("registered_director") or person.get("role_origin") == "Companies House")
+                               and people_finder.decision_maker_roles(plan["role"]))
     for key, label, sources, weight in criteria:
         if not plan[key]:
             continue
         possible += weight
+        if key == "role" and registered_director:
+            register = next((c["url"] for c in person.get("role_claims", []) if "(Companies House)" in c.get("role", "")),
+                            person["role_source_url"])
+            matches.append({"criterion": label, "term": "company director", "url": register,
+                            "text": "Active director on the Companies House register"})
+            score += weight
+            continue
         terms_to_check = location_terms if key == "location" else plan[key]
         for source in sources:
             query = (match(source["text"], terms_to_check, require_affirmative=(key in {"signal", "workflow"}),
@@ -494,17 +512,55 @@ def candidate_batches(payload, plan, guide, discover, progress, max_sites):
             break
 
 
-def qualify_company(item, result, plan, request):
+def passes(plan, fit):
+    matched = {entry["criterion"] for entry in fit["matches"]}
+    return not ((plan["require_industry"] and "Industry" not in matched) or
+                (plan["location"] and "Location" not in matched) or
+                (plan["require_workflow"] and "Buyer workflow" not in matched) or
+                (not matched.intersection({"Industry", "Buyer role", "Buyer workflow", "Buying signal"}) and
+                 any(plan[k] for k in ("industry", "role", "workflow", "signal"))))
+
+
+def fit_score(matches, possible):
+    return min(possible, sum(FIT_WEIGHTS[label] for label in {m["criterion"] for m in matches}))
+
+
+def company_match(item, result, plan):
+    """Return (item, company fit) when the company meets the brief, else None."""
     if result.get("company") and result["company"] != item["company"]:
         item = dict(item, company=result["company"])
     company_fit = fit_for(item, result, plan)
-    matched = {entry["criterion"] for entry in company_fit["matches"]}
-    if ((plan["require_industry"] and "Industry" not in matched) or
-            (plan["location"] and "Location" not in matched) or
-            (plan["require_workflow"] and "Buyer workflow" not in matched) or
-            (not matched.intersection({"Industry", "Buyer role", "Buyer workflow", "Buying signal"}) and
-             any(plan[k] for k in ("industry", "role", "workflow", "signal")))):
-        return []
+    return (item, company_fit) if passes(plan, company_fit) else None
+
+
+def reviewed_fit(base_fit, review, plan):
+    """Add quoted page evidence from the AI reader. Location quotes must name the requested place."""
+    if not review or not review["fits"]:
+        return None
+    matches = list(base_fit["matches"])
+    have = {m["criterion"] for m in matches}
+    uk_wide = plan["location"] == list(COUNTRY_UK)
+    places = [*plan["location"], *UK_CITIES] if uk_wide else plan["location"]
+    for label, evidence in review["evidence"].items():
+        if label in have or not plan[CRITERION_KEYS[label]]:
+            continue
+        term = evidence["term"] or label
+        if label == "Location":
+            term = match(evidence["quote"], places) or ("united kingdom" if uk_wide and UK_POSTCODE.search(evidence["quote"]) else "")
+            if not term:
+                continue
+        matches.append({"criterion": label, "term": term[:75], "text": observed_text(evidence["quote"]), "url": evidence["url"]})
+    mode = base_fit["mode"] if "AI page review" in base_fit["mode"] else (base_fit["mode"] + " · AI page review")[:50]
+    fit = dict(base_fit, matches=matches, score=fit_score(matches, base_fit["possible"]), mode=mode)
+    return fit if passes(plan, fit) else None
+
+
+def qualify_company(item, result, plan, request):
+    matched = company_match(item, result, plan)
+    return lead_rows(*matched, result, plan, request) if matched else []
+
+
+def lead_rows(item, company_fit, result, plan, request):
     collected = scan_rows(request, result)
     company = next((row for row in collected if not row.get("name")), dict(item, contacts=[]))
     company.update(source="Lead research · " + item["source"], source_url=item["source_url"], research_fit=company_fit)
@@ -517,7 +573,11 @@ def qualify_company(item, result, plan, request):
     people = {p["name"]: p for p in result["people"]}
     named = [r for r in collected if r.get("name")]
     for row in named:
-        row["research_fit"] = fit_for(item, result, plan, people[row["name"]])
+        # A person inherits the company's evidence and adds their own role evidence.
+        own = fit_for(item, result, plan, people[row["name"]])
+        matches = [m for m in company_fit["matches"] if m["criterion"] != "Buyer role"] + \
+                  [m for m in own["matches"] if m["criterion"] == "Buyer role"]
+        row["research_fit"] = dict(own, matches=matches, score=fit_score(matches, own["possible"]), mode=company_fit["mode"])
         row["sector"] = company["sector"]
         row["location"] = company["location"]
     if plan["role"]:
@@ -537,6 +597,13 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
     if max_sites not in QUERY_LIMITS:
         raise ValueError("Choose a supported website limit.")
     title = research_project_title(plan)
+    people_mode = payload.get("people_search") if payload.get("people_search") in PEOPLE_MODES else ""
+    registry = people_finder.CompaniesHouse(os.environ.get("PROSPECTRA_COMPANIES_HOUSE_KEY", "")) if people_mode else None
+    deep = people_mode == "deep" and codex_executable() is not None
+    check_email = bool(people_mode) and payload.get("check_email") in (True, "on", "true", "1")
+    reader = payload.get("ai_review") in (True, "on", "true", "1") and codex_executable() is not None
+    if people_mode == "deep" and not deep:
+        progress({"status": "Codex CLI is unavailable, so people search uses Companies House and company websites only."})
 
     def check(item):
         website = item["website"]
@@ -549,23 +616,79 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
             if not isinstance(exc,(ValueError,OSError)) and not hasattr(exc,"status"):
                 raise
             progress({"url": website, "status": "Company site could not be researched"})
-            return [], False
+            return None, False
         pages = result.get("pages")
         readable = pages is None or any(page["status"] in {"Read","Read with Firecrawl Local"} for page in pages)
-        return qualify_company(item, result, plan, request), readable
+        if result.get("company") and result["company"] != item["company"]:
+            item = dict(item, company=result["company"])
+        base_fit = fit_for(item, result, plan)
+        entry = {"item": item, "result": result, "request": request, "base_fit": base_fit,
+                 "fit": base_fit if passes(plan, base_fit) else None}
+        return (entry if entry["fit"] or reader else None), readable
+
+    def read_pages(batch):
+        companies = [{"company": e["item"]["company"], "website": e["item"]["website"],
+                      "pages": page_reader.page_texts(e["result"])} for e in batch]
+        companies = [c for c in companies if c["pages"]]
+        if not companies:
+            return
+        progress({"status": "Reading " + ", ".join(c["company"] for c in companies)[:150] + " with AI"})
+        try:
+            reviews = page_reader.read_companies(companies, plan, codex_request)
+        except DiscoveryError as exc:
+            progress({"status": "AI page review: " + str(exc)})
+            return
+        for e in batch:
+            review = reviews.get(e["item"]["website"])
+            if not review:
+                continue
+            e["result"]["people"] = people_finder.merge_people(e["result"].get("people", []), review["people"])
+            if e["fit"] is None and (fit := reviewed_fit(e["base_fit"], review, plan)):
+                e["fit"] = fit
+                with stats_lock:
+                    stats["ai_matched"] += 1
+                progress({"url": e["item"]["website"], "status": "Matched by AI page review"})
+
+    def lookup_directors(entry):
+        progress({"url": entry["item"]["website"], "status": "Looking up directors at Companies House"})
+        directors = people_finder.registry_people(entry["item"]["company"], entry["item"]["website"],
+                                                  entry["result"].get("registry_numbers", []), registry, progress)
+        entry["result"]["people"] = people_finder.merge_people(entry["result"].get("people", []), directors)
+
+    def search_web(batch):
+        progress({"status": "Searching the web for decision-makers at " + ", ".join(e["item"]["company"] for e in batch)[:160]})
+        try:
+            found = people_finder.search_people([e["item"] for e in batch], codex_request)
+        except DiscoveryError as exc:
+            progress({"status": "Deep people search: " + str(exc)})
+            return
+        for e in batch:
+            e["result"]["people"] = people_finder.merge_people(e["result"].get("people", []),
+                                                               found.get(e["item"]["website"], []))
+
+    def contact_people(entry):
+        if people_mode:
+            people_finder.add_predicted_emails(entry["result"].get("people", []), entry["item"]["website"],
+                                               entry["result"].get("company_contacts", []), check_email)
+        return lead_rows(entry["item"], entry["fit"], entry["result"], plan, entry["request"])
 
     rows = []
-    stats = dict(checked=0,budget=max_sites,discovered=0,queries=0,outreach=0,unreadable=0,matched=0,companies=0,people=0)
+    stats = dict(checked=0,budget=max_sites,discovered=0,queries=0,outreach=0,unreadable=0,matched=0,companies=0,people=0,
+                 ai_matched=0)
+    stats_lock = Lock()
     search_summary = ""
     warning = ""
 
     def summary():
+        people = f'{stats["people"]} {"person" if stats["people"] == 1 else "people"} with an email or phone. ' if people_mode else ""
         return (f'{search_summary}. Checked {stats["checked"]} of {stats["discovered"]} company sites. '
-                f'{stats["unreadable"]} with no readable pages. {stats["matched"]} matched companies. '
+                f'{stats["unreadable"]} with no readable pages. {stats["matched"]} matched companies'
+                f'{f" ({ai} found by AI page review)" if (ai := stats["ai_matched"]) else ""}. {people}'
                 f'{stats["outreach"]} outreach {"lead" if stats["outreach"] == 1 else "leads"} and '
                 f'{len(rows)-stats["outreach"]} research {"finding" if len(rows)-stats["outreach"] == 1 else "findings"}.')
 
-    with ThreadPoolExecutor(max_workers=MAX_SCANS_AT_ONCE) as pool:
+    with ThreadPoolExecutor(max_workers=MAX_SCANS_AT_ONCE) as pool, \
+            ThreadPoolExecutor(max_workers=PEOPLE_SEARCHES_AT_ONCE) as web_pool:
         for sites, discovered, queries, search_summary, warning in candidate_batches(payload,plan,guide,discover,progress,max_sites):
             stats.update(discovered=discovered,queries=queries)
             sites = sites[:max_sites-stats["checked"]]
@@ -573,16 +696,37 @@ def research(payload, progress, discover, guide, scan, firecrawl_available):
             for offset in range(0,len(sites),SITES_PER_CHECKPOINT):
                 completed = [pool.submit(check,item) for item in sites[offset:offset+SITES_PER_CHECKPOINT]]
                 checkpoint = []
+                scanned = []
                 for task in as_completed(completed):
-                    found, readable = task.result()
-                    rows.extend(found)
-                    checkpoint.extend(found)
+                    entry, readable = task.result()
                     stats["checked"] += 1
                     stats["unreadable"] += not readable
+                    if entry:
+                        scanned.append(entry)
+                    progress({"stats":dict(stats)})
+                if reader and scanned:
+                    batches = [scanned[i:i+READER_BATCH] for i in range(0, len(scanned), READER_BATCH)]
+                    for task in [web_pool.submit(read_pages, batch) for batch in batches]:
+                        task.result()
+                    progress({"stats":dict(stats)})
+                qualified = [entry for entry in scanned if entry["fit"]]
+                if registry and qualified:
+                    for task in [pool.submit(lookup_directors, entry) for entry in qualified]:
+                        task.result()
+                if deep and qualified:
+                    batches = [qualified[i:i+PEOPLE_SEARCH_BATCH] for i in range(0, len(qualified), PEOPLE_SEARCH_BATCH)]
+                    for task in [web_pool.submit(search_web, batch) for batch in batches]:
+                        task.result()
+                if people_mode and qualified:
+                    progress({"status": "Finding work emails for named decision-makers"})
+                for task in [pool.submit(contact_people, entry) for entry in qualified]:
+                    found = task.result()
+                    rows.extend(found)
+                    checkpoint.extend(found)
                     stats["matched"] += bool(found)
                     stats["outreach"] += sum(bool(outreach_contacts(row)) for row in found)
                     stats["companies"] += sum(not row.get("name") for row in found)
-                    stats["people"] += sum(bool(row.get("name")) for row in found)
+                    stats["people"] += sum(bool(row.get("name") and outreach_contacts(row)) for row in found)
                     progress({"stats":dict(stats)})
                 if checkpoint:
                     progress({"checkpoint":sorted(checkpoint,key=result_order),"project_title":title,"summary":summary()})

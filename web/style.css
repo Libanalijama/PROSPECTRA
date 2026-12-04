@@ -153,3 +153,5 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:12px;margi
 .review-table .review-actions .chip{display:table;margin-bottom:7px}
 .review-table td:nth-child(4){min-width:125px}
 .review-table td:nth-child(4) .route-cell strong{white-space:nowrap;overflow-wrap:normal}
+.check-field{flex-direction:row;align-items:flex-start;gap:8px;flex-wrap:wrap}.check-field input{width:auto;margin-top:2px}.check-field .meta{flex-basis:100%;margin-left:24px}
+.route-cell .chip{margin:3px 0 2px}

@@ -22,7 +22,9 @@ def scan_rows(payload, result):
     for person in result["people"]:
         source = person.get("role_source_url") or next((c["url"] for c in person["contacts"] if c.get("url")), site)
         rows.append(dict(org, name=person["name"], role=person["role"], role_source_url=person.get("role_source_url",""),
-                         observed=date.today().isoformat(), source_url=source, role_claims=person.get("role_claims", []), contacts=person["contacts"]))
+                         role_origin=person.get("role_origin",""), observed=date.today().isoformat(), source_url=source,
+                         **({"source": person["role_origin"]} if person.get("role_origin") in {"Companies House", "Web search"} else {}),
+                         role_claims=person.get("role_claims", []), contacts=person["contacts"]))
     return rows
 
 

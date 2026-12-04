@@ -27,6 +27,20 @@ To use your existing ChatGPT sign-in, install a current Codex CLI and run `codex
 
 Firecrawl web discovery uses Firecrawl Cloud. The app can call the search API directly without Firecrawl Local. The optional CLI adds a supplemental local page reader. The Mac app checks company fit, recognises published UK and North American company phone formats and preserves each source. [Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local)
 
+## Find decision-makers
+
+Lead research finds named people for every company that fits your brief, using free public sources:
+
+- **Company websites** for team pages and published work emails and numbers.
+- **Companies House** for the active directors of the registered company. The register name must match the company's web address, so a shared trading name never pulls in another company's directors. Set `PROSPECTRA_COMPANIES_HOUSE_KEY` to use the official API instead of the public register pages.
+- **Deep web search** through your Codex sign-in, for founders, directors and heads of marketing or sales, plus any work email or business number, including mobiles, published for business contact. A name, email or number is kept only when it appears in a returned search result. Personal social media, people-search sites and contact-data vendors are never used.
+
+**Read each website with AI** (on by default when Codex CLI is signed in) sends the text of pages PROSPECTRA already read, up to about 9,000 characters per company with team and about pages first, to Codex in batches of four. It fetches nothing new. Codex decides whether each company fits the brief and lists the staff named on its pages. A company the keyword check rejected is accepted only when Codex quotes a sentence, found word for word on that company's pages, for every required criterion; a location quote must name the place you asked for. A staff name and job title count only when both appear on the cited page, and clients, testimonial authors and people at other companies are excluded. Matches found this way show **AI page review** in the fit mode and in the run summary. If Codex fails, the run continues with the keyword check alone.
+
+When a named person has no published work email, PROSPECTRA predicts one from the company's own address pattern and asks the company's mail server whether the mailbox exists. No message is sent. **Verified** means the server confirmed that mailbox and rejected a made-up one. **Company pattern** follows a published colleague's address. **Best guess** uses the most common UK formats. A domain that accepts every address cannot confirm a mailbox.
+
+Projects open on **People to contact**. The outreach CSV lists the person, predicted or published email, its confidence, mobile and direct numbers, and the source of each. Screen UK numbers against the TPS and CTPS registers before any marketing call; the `tps_status` column marks them as not checked.
+
 ## Firecrawl Local
 
 The built-in reader works immediately. To enable the free optional reader, install Firecrawl Local independently with `cargo install --locked firecrawl-local --version 0.1.1`. The Mac app recognises the standard Cargo and Homebrew locations. A standalone binary can also live in `~/Library/Application Support/PROSPECTRA/Tools/firecrawl-local`. Source users can point `PROSPECTRA_FIRECRAWL_BIN` at an absolute executable path. Reopen the app and choose **Built-in + Firecrawl Local** when scanning a company website.
