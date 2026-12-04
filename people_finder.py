@@ -29,7 +29,7 @@ from urllib.error import URLError
 from urllib.parse import quote_plus, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from analyse_pilot import EMAIL, GENERIC, NANP_PHONE, PERSONAL, PHONE, fold, reg
+from analyse_pilot import EMAIL, GENERIC, NANP_PHONE, PERSONAL, PHONE, fold, reg, same_mailbox_owner
 from fetch_public_pages import Collector
 
 CH_HOST = "find-and-update.company-information.service.gov.uk"
@@ -490,7 +490,7 @@ def grounded_people(answer, hits, companies):
         brand = {normal_company(company["company"]), domain.split(".")[0].replace("-", "")}
         people = []
         for raw in entry.get("people", [])[:5]:
-            person = person_from_search(raw, evidence, domain, brand)
+            person = person_from_search(raw, evidence, domain, brand, company["company"])
             if person:
                 people.append(person)
         found[company["website"]] = people
@@ -503,11 +503,29 @@ def supported(evidence, url):
     return evidence.get(url_key(url))
 
 
-def person_from_search(raw, evidence, domain, brand):
+ROLE_INBOX = re.compile(r"client|customer|service|enquir|inquir|info|hello|contact|team|office|sales|support|account|"
+                        r"billing|career|admin|studio|press|media|business|help", re.I)
+
+
+def without_company(title, *companies):
+    """Drop a trailing company name: "CEO, GLASS ATLAS" or "Founder | Clicky™" -> the role alone."""
+    keys = {re.sub(r"\W+", "", str(c or "").casefold()) for c in companies} - {""}
+    for separator in re.finditer(r"\s*[,|–-]\s*|\s+at\s+", title) if keys else ():
+        if separator.start() and re.sub(r"\W+", "", title[separator.end():].casefold()) in keys:
+            return title[:separator.start()]
+    return title
+
+
+def owns_mailbox(email, name):
+    """True when the address is built from the person's name (jo@, jo.smith@, jsmith@ and so on)."""
+    return same_mailbox_owner(email, name) or email in candidate_emails(name, email.rsplit("@", 1)[1], limit=50)
+
+
+def person_from_search(raw, evidence, domain, brand, company=""):
     if not isinstance(raw, dict):
         return None
     name = " ".join(str(raw.get("name") or "").split())[:80]
-    title = " ".join(str(raw.get("title") or "").split())[:90]
+    title = without_company(" ".join(str(raw.get("title") or "").split())[:90], company, domain.split(".")[0])
     source = supported(evidence, raw.get("source_url"))
     if not (name and title and source and 2 <= len(name.split()) <= 5) or re.search(r"[@\d]", name):
         return None
@@ -526,8 +544,12 @@ def person_from_search(raw, evidence, domain, brand):
     if (email and email_source and EMAIL.fullmatch(email) and reg(email.rsplit("@", 1)[1]) == domain
             and email.rsplit("@", 1)[1] not in PERSONAL and email in email_source[0].casefold()
             and not name_only_source(email_source[1])):
-        kind = "Company inbox" if GENERIC.fullmatch(email.split("@")[0]) else "Named work email"
-        contacts.append(search_contact(kind, email, email_source, observed))
+        # A shared inbox next to a founder's name (clientservices@) is the company's, not theirs.
+        local = email.split("@")[0]
+        kind = ("Named work email" if owns_mailbox(email, name) else
+                "Company inbox" if GENERIC.fullmatch(local) or ROLE_INBOX.search(local) else "")
+        if kind:
+            contacts.append(search_contact(kind, email, email_source, observed))
     phone = phone_value(raw.get("phone"))
     phone_source = supported(evidence, raw.get("phone_source_url"))
     if phone and phone_source and not name_only_source(phone_source[1]) and phone_in_text(phone, phone_source[0]):

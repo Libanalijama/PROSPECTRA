@@ -275,7 +275,7 @@ def plan_for(payload):
             else "Built-in buyer inference" if is_marketing_platform else "Manual criteria")
     return {
         "industry": industry, "location": location, "require_industry": bool(industry),
-        "role": role, "workflow": workflows, "require_workflow": is_marketing_platform, "signal": signal,
+        "role": role, "workflow": workflows, "marketing_platform": is_marketing_platform, "signal": signal,
         "mode": mode, "planner_notice": planner_notice, "title_focus": " & ".join(focus),
         "requested_industry": requested_industry,
         "search_industries": inferred if planned and not requested_industry else [],
@@ -403,10 +403,11 @@ def discovery_queries(plan, limit=3):
     if specified:
         topics = specified[:3]
         topics.extend(" ".join((specified[0], qualifier)) for qualifier in plan["workflow"][:3-len(topics)])
-    elif plan["require_workflow"]:
-        topics = ["digital marketing agency CRM automation", "email marketing agency CRM"]
+    elif plan.get("marketing_platform"):
+        # Any agency can buy CRM and funnel work. Searching for agencies that already sell it finds competitors.
+        topics = ["marketing agency", "digital marketing agency"]
         proposed = [*plan.get("search_industries", [])[:1], *plan.get("search_workflows", [])[:1]]
-        topics.append(" ".join(proposed) if len(proposed) == 2 else "marketing agency sales funnels lead generation")
+        topics.append(" ".join(proposed) if len(proposed) == 2 else "social media marketing agency")
     else:
         topics = [" ".join(filter(None, (label, *(plan["workflow"][i:i+1]))))
                   for i,label in enumerate(industries)]
@@ -516,7 +517,6 @@ def passes(plan, fit):
     matched = {entry["criterion"] for entry in fit["matches"]}
     return not ((plan["require_industry"] and "Industry" not in matched) or
                 (plan["location"] and "Location" not in matched) or
-                (plan["require_workflow"] and "Buyer workflow" not in matched) or
                 (not matched.intersection({"Industry", "Buyer role", "Buyer workflow", "Buying signal"}) and
                  any(plan[k] for k in ("industry", "role", "workflow", "signal"))))
 

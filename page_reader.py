@@ -10,6 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 from analyse_pilot import fold
+from people_finder import without_company
 
 PAGE_CHARS = 2600
 COMPANY_CHARS = 9000
@@ -84,8 +85,8 @@ def profile(plan):
     return {
         "industries": plan["industry"][:8], "location": plan["location"][:6] if plan["location"] else [],
         "buyer_roles": plan["role"][:8], "work_they_do": plan["workflow"][:8], "buying_signals": plan["signal"][:5],
-        "required": [label for flag, label in ((plan["require_industry"], "industry"), (bool(plan["location"]), "location"),
-                                               (plan["require_workflow"], "workflow")) if flag],
+        "required": [label for flag, label in ((plan["require_industry"], "industry"), (bool(plan["location"]), "location"))
+                     if flag],
     }
 
 
@@ -112,17 +113,15 @@ def title_on_page(title, text):
     return bool(words) and all(f" {w} " in folded for w in words)
 
 
-def staff(raw_people, pages, company=""):
+def staff(raw_people, pages, *company_names):
     observed = date.today().isoformat()
-    brand = re.escape(" ".join(str(company or "").split()))
     people = []
     for raw in raw_people[:MAX_PEOPLE] if isinstance(raw_people, list) else []:
         if not isinstance(raw, dict):
             continue
         name = " ".join(str(raw.get("name") or "").split())[:80]
         title = " ".join(str(raw.get("title") or "").split())[:90]
-        if brand:
-            title = re.sub(rf"(?:\s*[,|–-]\s*|\s+at\s+){brand}\s*$", "", title, flags=re.I)
+        title = without_company(title, *company_names)
         url = raw.get("url") if raw.get("url") in pages else ""
         if not (name and title and url and 2 <= len(name.split()) <= 5) or re.search(r"[@\d]", name):
             continue
@@ -151,5 +150,6 @@ def read_companies(companies, plan, codex_request):
                 evidence[label] = {"criterion": label, "url": url, "quote": " ".join(str(item["quote"]).split())[:240],
                                    "term": " ".join(str(item.get("term") or "").split())[:75]}
         reviews[company["website"]] = {"fits": entry.get("fits") is True, "evidence": evidence,
-                                       "people": staff(entry.get("people"), company["pages"], company["company"])}
+                                       "people": staff(entry.get("people"), company["pages"], company["company"],
+                                                       (urlsplit(company["website"]).hostname or "").removeprefix("www.").split(".")[0])}
     return reviews

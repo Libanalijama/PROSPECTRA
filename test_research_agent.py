@@ -135,6 +135,20 @@ class ResearchAgentTest(unittest.TestCase):
         self.assertEqual(answer[0]["source_url"],evidence)
 
     @patch("research_agent.generate_terms", return_value={})
+    def test_marketing_agency_fits_crm_brief_without_selling_crm(self, _):
+        plan=plan_for({"product":"We set up CRM, sales funnels and email marketing automation for marketing agencies",
+                       "location":"Manchester"})
+        queries=discovery_queries(plan)
+        self.assertEqual(queries[:2],["marketing agency manchester","digital marketing agency manchester"])
+        self.assertFalse(any("crm" in query.casefold() for query in queries), "CRM searches find competitors")
+        item=dict(ITEM,source="Firecrawl web search",website=OTHER,source_url=OTHER,sector="",location="")
+        result={"company":item["company"],"company_contacts":[],"people":[],"observations":[
+            {"url":OTHER,"text":"We are a digital marketing agency creating social campaigns for retail brands."},
+            {"url":OTHER+"contact/","text":"4 Jordan Street, Manchester M1 5AB","address":True}]}
+        row=qualify_company(item,result,plan,{"site":OTHER})[0]
+        self.assertEqual({m["criterion"] for m in row["research_fit"]["matches"]},{"Industry","Location"})
+
+    @patch("research_agent.generate_terms", return_value={})
     def test_location_needs_company_evidence_and_explicit_industry_guides_search(self, _):
         item=dict(ITEM,source="Firecrawl web search",website=OTHER,source_url=OTHER,sector="",location="")
         plan=plan_for({"product":"GoHighLevel alternative with sales funnels", "location":"UK",

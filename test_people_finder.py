@@ -205,6 +205,8 @@ class WebSearchGroundingTest(unittest.TestCase):
             {"url": "https://rocketreach.co/acme-studio", "title": "Acme Studio employees",
              "snippet": "Sara Doe, Managing Director, 07700 900555"},
             {"url": "https://news.example/award", "title": "Awards", "snippet": "Acme Studio managing director Lee Park won"},
+            {"url": "https://acme-studio.co.uk/about/", "title": "About | Acme Studio",
+             "snippet": "Founder Tom Hartley. Reach the team at clientservices@acme-studio.co.uk or sam@acme-studio.co.uk"},
         ]
 
     def person(self, **fields):
@@ -239,6 +241,17 @@ class WebSearchGroundingTest(unittest.TestCase):
         self.assertEqual(person["contacts"], [])
         vendor = self.person(name="Sara Doe", title="Managing Director", source_url="https://rocketreach.co/acme-studio")
         self.assertEqual(self.ground(vendor), [])
+
+    def test_shared_or_colleague_inbox_is_not_the_persons_email(self):
+        about = "https://acme-studio.co.uk/about/"
+        [person] = self.ground(self.person(email="clientservices@acme-studio.co.uk", email_source_url=about))
+        self.assertEqual([(c["type"], c["scope"]) for c in person["contacts"]], [("Company inbox", "Company")])
+        [person] = self.ground(self.person(email="sam@acme-studio.co.uk", email_source_url=about))
+        self.assertEqual(person["contacts"], [], "A colleague's address is dropped")
+
+    def test_company_name_is_trimmed_from_search_titles(self):
+        [person] = self.ground(self.person(title="Founder | Acme Studio"))
+        self.assertEqual(person["role"], "Founder")
 
     def test_third_party_page_must_name_the_company(self):
         [person] = self.ground(self.person(name="Lee Park", title="Managing Director",
